@@ -5,6 +5,7 @@ import { Server } from 'socket.io';
 
 const PORT = process.env.PORT || 3000;
 const MAX_PLAYERS_PER_ROOM = 5;
+const ADMIN_SECRET = process.env.ADMIN_SECRET || 'rally_admin_2026';
 
 const rawClientUrl = process.env.CLIENT_URL?.trim();
 const allowedOrigin = rawClientUrl
@@ -136,6 +137,21 @@ app.get('/', (_req, res) => {
 
 io.on('connection', (socket) => {
   console.log(`[Server] Kết nối mới: ${socket.id}`);
+  socket.isAdmin = false;
+
+  socket.on('admin:auth', (payload) => {
+    const secretKey =
+      typeof payload === 'object' && payload !== null ? payload.secretKey : payload;
+
+    if (typeof secretKey === 'string' && secretKey.length > 0 && secretKey === ADMIN_SECRET) {
+      socket.isAdmin = true;
+      socket.data.isAdmin = true;
+      console.log(`[Server] Socket ${socket.id} đã xác thực quyền Admin.`);
+      socket.emit('admin:authSuccess', { ok: true });
+    } else {
+      socket.emit('admin:authError', { message: 'Sai mật khẩu Admin.' });
+    }
+  });
 
   socket.on('join_room', (payload = {}) => {
     leaveCurrentRoom(socket);

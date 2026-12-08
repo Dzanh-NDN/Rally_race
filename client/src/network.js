@@ -7,6 +7,15 @@ const DEFAULT_SERVER_URL = (
   import.meta.env.VITE_SERVER_URL || 'http://localhost:3000'
 ).replace(/\/+$/, '');
 
+if (typeof window !== 'undefined') {
+  window.adminState = window.adminState || {
+    isUnlocked: false,
+    speedMultiplier: 1,
+    noclip: false,
+    lowGravity: false
+  };
+}
+
 function applyRemoteCarConfig(meshParts, carConfig = {}) {
   if (!meshParts) return;
 
@@ -53,7 +62,8 @@ export function createNetwork({
   onPlayerLeft,
   onRaceStarting,
   onJoinError,
-  onRoomCountChange
+  onRoomCountChange,
+  onTeleportFinish
 } = {}) {
   let socket = null;
   let myPlayerId = null;
@@ -328,6 +338,21 @@ export function createNetwork({
       }
     });
 
+    s.on('admin:authSuccess', () => {
+      if (typeof window !== 'undefined') {
+        window.adminState.isUnlocked = true;
+        mountAdminCheatPanel();
+      }
+      console.info('%c[Admin] Xác thực thành công! Đã mở Admin Cheat Panel.', 'color:#69f0ae;font-weight:bold;');
+    });
+
+    s.on('admin:authError', (payload) => {
+      if (typeof window !== 'undefined') {
+        window.adminState.isUnlocked = false;
+      }
+      console.warn('[Admin] Xác thực thất bại:', payload?.message || 'Sai mật khẩu.');
+    });
+
     s.on('disconnect', () => {
       currentRoomId = null;
       currentStatus = 'FREE_ROAM';
@@ -341,7 +366,7 @@ export function createNetwork({
     });
   }
 
-  function connectAndJoin({ action = 'join', name, roomId, mode = 'FREE_ROAM', carConfig }) {
+  function ensureSocket() {
     if (!socket) {
       socket = io(serverUrl, {
         transports: ['websocket', 'polling'],
@@ -350,6 +375,112 @@ export function createNetwork({
       });
       setupSocketListeners(socket);
     }
+    return socket;
+  }
+
+  function mountAdminCheatPanel() {
+    if (typeof document === 'undefined' || !window.adminState?.isUnlocked) return;
+    let panel = document.getElementById('admin-cheat-panel');
+    if (panel) {
+      panel.classList.add('open');
+      return;
+    }
+
+    panel = document.createElement('aside');
+    panel.id = 'admin-cheat-panel';
+    panel.className = 'open';
+    panel.setAttribute('aria-label', 'Admin Cheat Panel');
+    panel.innerHTML = `
+      <div class="admin-panel-header">
+        <span class="admin-panel-title">🛡 ADMIN CHEAT</span>
+        <button type="button" id="admin-collapse-btn" title="Thu gọn / Mở rộng">−</button>
+      </div>
+      <div class="admin-panel-body" id="admin-panel-body">
+        <div class="admin-control-group">
+          <div class="admin-control-row">
+            <span>Nhân tốc độ</span>
+            <span class="admin-val" id="admin-speed-val">${Number(window.adminState.speedMultiplier || 1).toFixed(1)}x</span>
+          </div>
+          <input type="range" id="admin-speed-slider" min="1" max="5" step="0.1" value="${Number(window.adminState.speedMultiplier || 1)}" />
+        </div>
+        <label class="admin-toggle-item">
+          <span>Xuyên vật thể (Noclip)</span>
+          <input type="checkbox" id="admin-noclip-check" ${window.adminState.noclip ? 'checked' : ''} />
+        </label>
+        <label class="admin-toggle-item">
+          <span>Trọng lực thấp (Low Gravity)</span>
+          <input type="checkbox" id="admin-lowgrav-check" ${window.adminState.lowGravity ? 'checked' : ''} />
+        </label>
+        <button type="button" id="admin-teleport-btn">🏁 Dịch chuyển tới vạch đích</button>
+      </div>
+    `;
+
+    ['mousedown', 'mouseup', 'click', 'keydown', 'keyup'].forEach((evt) => {
+      panel.addEventListener(evt, (e) => e.stopPropagation());
+    });
+
+    document.body.appendChild(panel);
+
+    const collapseBtn = document.getElementById('admin-collapse-btn');
+    const panelBody = document.getElementById('admin-panel-body');
+    const speedSlider = document.getElementById('admin-speed-slider');
+    const speedVal = document.getElementById('admin-speed-val');
+    const noclipCheck = document.getElementById('admin-noclip-check');
+    const lowGravCheck = document.getElementById('admin-lowgrav-check');
+    const teleportBtn = document.getElementById('admin-teleport-btn');
+
+    collapseBtn?.addEventListener('click', () => {
+      const collapsed = panel.classList.toggle('collapsed');
+      if (panelBody) panelBody.style.display = collapsed ? 'none' : 'flex';
+      collapseBtn.textContent = collapsed ? '+' : '−';
+    });
+
+    speedSlider?.addEventListener('input', (e) => {
+      const val = THREE.MathUtils.clamp(parseFloat(e.target.value) || 1, 1, 5);
+      window.adminState.speedMultiplier = val;
+      if (speedVal) speedVal.textContent = `${val.toFixed(1)}x`;
+    });
+
+    noclipCheck?.addEventListener('change', (e) => {
+      window.adminState.noclip = Boolean(e.target.checked);
+    });
+
+    lowGravCheck?.addEventListener('change', (e) => {
+      window.adminState.lowGravity = Boolean(e.target.checked);
+    });
+
+    teleportBtn?.addEventListener('click', () => {
+      if (typeof onTeleportFinish === 'function') {
+        onTeleportFinish();
+      }
+    });
+  }
+
+  if (typeof window !== 'undefined') {
+    window.unlockAdmin = (password) => {
+      const secretKey = typeof password === 'string' ? password : String(password ?? '');
+      if (!secretKey) {
+        console.warn('[Admin] Vui lòng truyền mật khẩu: unlockAdmin("...")');
+        return false;
+      }
+
+      const s = ensureSocket();
+      const sendAuth = () => {
+        s.emit('admin:auth', { secretKey });
+      };
+
+      if (s.connected) {
+        sendAuth();
+      } else {
+        s.once('connect', sendAuth);
+        s.connect();
+      }
+      return 'Đang gửi yêu cầu xác thực Admin lên server...';
+    };
+  }
+
+  function connectAndJoin({ action = 'join', name, roomId, mode = 'FREE_ROAM', carConfig }) {
+    ensureSocket();
 
     const emitJoin = () => {
       pendingJoinHandler = null;
@@ -385,10 +516,10 @@ export function createNetwork({
     clearAllRemotePlayers();
   }
 
-  function sendPlayerState(state) {
+  function sendPlayerState(state, force = false) {
     if (!socket || !socket.connected || !currentRoomId || !state) return;
     const now = performance.now();
-    if (now - lastSendTime < SEND_INTERVAL_MS) return;
+    if (!force && now - lastSendTime < SEND_INTERVAL_MS) return;
     lastSendTime = now;
 
     socket.emit('player_move', state);
