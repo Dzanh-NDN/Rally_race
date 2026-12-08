@@ -1,0 +1,616 @@
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #ecd2ae;
+  font-family: system-ui, -apple-system, sans-serif;
+  user-select: none;
+}
+
+canvas {
+  display: block;
+  cursor: crosshair;
+}
+
+/* Cụm nút góc trên phải (GARAGE & Cài đặt) */
+#top-actions {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 20;
+  display: flex;
+  gap: 8px;
+}
+
+#garage-btn,
+#settings-btn {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(25, 16, 12, 0.78);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, transform 0.1s;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25);
+}
+
+#garage-btn {
+  border-color: rgba(255, 183, 77, 0.45);
+  color: #ffcc80;
+}
+
+#garage-btn:hover,
+#settings-btn:hover {
+  background: rgba(45, 28, 20, 0.94);
+}
+
+#garage-btn:active,
+#settings-btn:active {
+  transform: scale(0.97);
+}
+
+/* Ẩn HUD lái xe khi đang mở Garage để ngắm xe rõ nét */
+body.garage-open #top-actions,
+body.garage-open #controls-hud,
+body.garage-open #steer-hud,
+body.garage-open #dash-hud {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Bảng Garage Độ Xe (đặt gọn bên trái màn hình) */
+#garage-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  display: none;
+  pointer-events: auto;
+}
+
+#garage-overlay.open {
+  display: block;
+}
+
+#garage-panel {
+  position: absolute;
+  left: 16px;
+  top: 16px;
+  bottom: 16px;
+  width: 344px;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 18px;
+  box-sizing: border-box;
+  background: rgba(22, 15, 12, 0.92);
+  backdrop-filter: blur(8px);
+  color: #f5efe8;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+}
+
+.garage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.garage-header h2 {
+  margin: 0;
+  font-size: 17px;
+  color: #ffcc80;
+  letter-spacing: 0.4px;
+}
+
+#garage-close-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f5efe8;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+#garage-close-btn:hover {
+  background: rgba(255, 82, 82, 0.4);
+}
+
+.garage-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.garage-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.garage-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+}
+
+.garage-section {
+  margin-bottom: 14px;
+}
+
+.tune-item {
+  margin-bottom: 12px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.tune-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
+
+.tune-val {
+  color: #ffcc80;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tune-item input[type="range"] {
+  width: 100%;
+  accent-color: #ffb74d;
+  cursor: pointer;
+  margin: 2px 0;
+}
+
+.tune-sub {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: #a1887f;
+}
+
+.color-swatches {
+  display: flex;
+  gap: 10px;
+}
+
+.color-dot {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  transition: transform 0.12s, border-color 0.12s, box-shadow 0.12s;
+}
+
+.color-dot:hover {
+  transform: scale(1.1);
+}
+
+.color-dot.active {
+  border-color: #ffb74d;
+  box-shadow: 0 0 10px rgba(255, 183, 77, 0.75);
+  transform: scale(1.12);
+}
+
+.toggle-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  margin-bottom: 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+}
+
+.toggle-row:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.toggle-row input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.toggle-desc {
+  font-size: 11px;
+  color: #bcaaa4;
+  margin-top: 2px;
+}
+
+.toggle-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 40px;
+  height: 22px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.18);
+  transition: background 0.18s;
+}
+
+.toggle-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.18s;
+}
+
+.toggle-row input:checked + .toggle-switch {
+  background: #ef6c00;
+}
+
+.toggle-row input:checked + .toggle-switch::after {
+  transform: translateX(18px);
+}
+
+.garage-footer {
+  display: flex;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+#garage-reset-btn,
+#garage-done-btn {
+  flex: 1;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+#garage-reset-btn {
+  background: rgba(255, 255, 255, 0.1);
+  color: #e0d6ce;
+}
+
+#garage-reset-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+#garage-done-btn {
+  background: #ef6c00;
+  color: #fff;
+}
+
+#garage-done-btn:hover {
+  background: #f57c00;
+}
+
+/* Bảng Setting chọn kiểu lái & độ nhạy */
+#settings-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 10, 8, 0.55);
+  backdrop-filter: blur(4px);
+}
+#settings-overlay.open {
+  display: flex;
+}
+#settings-panel {
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  padding: 20px 22px;
+  background: rgba(28, 19, 14, 0.95);
+  color: #f5efe8;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+#settings-panel h2 {
+  margin: 0 0 14px;
+  font-size: 18px;
+  color: #ffcc80;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.setting-section {
+  margin-bottom: 16px;
+}
+.setting-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #bcaaa4;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  margin-bottom: 8px;
+}
+
+.mode-card {
+  display: block;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.mode-card:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+.mode-card.active {
+  border-color: #ffb74d;
+  background: rgba(255, 183, 77, 0.12);
+}
+.mode-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff;
+  margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mode-desc {
+  font-size: 12px;
+  color: #d7ccc8;
+  line-height: 1.4;
+  padding-left: 22px;
+}
+
+.slider-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.slider-row input[type="range"] {
+  flex: 1;
+  accent-color: #ffb74d;
+  cursor: pointer;
+}
+#sens-val {
+  min-width: 42px;
+  text-align: right;
+  font-weight: 700;
+  color: #ffcc80;
+  font-size: 13px;
+}
+
+#resume-btn {
+  width: 100%;
+  padding: 10px;
+  border: none;
+  border-radius: 8px;
+  background: #ef6c00;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+#resume-btn:hover {
+  background: #f57c00;
+}
+
+/* Khung hướng dẫn góc trái dưới */
+#controls-hud {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  padding: 10px 14px;
+  background: rgba(25, 16, 12, 0.72);
+  color: #f3e9e0;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+#controls-hud b {
+  color: #ffcc80;
+}
+#lock-badge {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  background: #e65100;
+  color: #fff;
+}
+#lock-badge.locked {
+  background: #2e7d32;
+}
+#lock-badge.kb {
+  background: #1565c0;
+}
+
+/* Thanh thước đo góc vô lăng ở đáy màn hình */
+#steer-hud {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  width: 280px;
+  pointer-events: none;
+  text-align: center;
+}
+#steer-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  margin-bottom: 5px;
+  text-transform: uppercase;
+}
+#steer-track {
+  position: relative;
+  height: 14px;
+  border-radius: 7px;
+  background: rgba(20, 14, 10, 0.78);
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+#steer-track::before,
+#steer-track::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12%;
+  background: rgba(255, 87, 34, 0.25);
+}
+#steer-track::before {
+  left: 0;
+}
+#steer-track::after {
+  right: 0;
+}
+#steer-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.55);
+  z-index: 1;
+}
+#steer-needle {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 50%;
+  width: 10px;
+  transform: translateX(-50%);
+  border-radius: 4px;
+  background: #80deea;
+  box-shadow: 0 0 8px rgba(128, 222, 234, 0.8);
+  z-index: 2;
+  transition: background-color 0.08s, box-shadow 0.08s;
+}
+#steer-needle.maxed {
+  background: #ff3d00;
+  box-shadow: 0 0 12px #ff3d00, 0 0 4px #ffab40;
+}
+
+/* Cụm đồng hồ tốc độ, cấp số & RPM góc phải dưới */
+#dash-hud {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  width: 230px;
+  padding: 12px 16px;
+  background: rgba(25, 16, 12, 0.78);
+  color: #fff;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.dash-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+#gear-box {
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 2px solid #ffb74d;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  font-weight: 800;
+  color: #ffcc80;
+}
+#gear-box.rev {
+  border-color: #ff5252;
+  color: #ff5252;
+}
+#gear-box.neu {
+  border-color: #90caf9;
+  color: #90caf9;
+}
+.speed-wrap {
+  text-align: right;
+}
+#speed {
+  font-size: 38px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.speed-unit {
+  font-size: 12px;
+  color: #cfd8dc;
+  margin-left: 3px;
+}
+#surface {
+  font-size: 11px;
+  color: #bcaaa4;
+  margin-top: 2px;
+}
+#surface.warn {
+  color: #ff8a65;
+  font-weight: 700;
+}
+
+.rpm-header {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #cfd8dc;
+  margin-bottom: 4px;
+}
+#rpm-val.redline {
+  color: #ff5252;
+  font-weight: 800;
+}
+#rpm-bar-bg {
+  height: 10px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+#rpm-bar-fill {
+  height: 100%;
+  width: 12%;
+  border-radius: 5px;
+  background: linear-gradient(90deg, #66bb6a 0%, #ffca28 70%, #ff3d00 92%);
+  transition: width 0.04s linear;
+}

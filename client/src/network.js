@@ -1,0 +1,397 @@
+import * as THREE from 'three';
+import { io } from 'socket.io-client';
+import { buildCarMesh } from './car.js';
+import { createNameplate } from './ui/nameplate.js';
+
+const DEFAULT_SERVER_URL =
+  import.meta.env.VITE_SERVER_URL || `http://${window.location.hostname || 'localhost'}:3000`;
+
+function applyRemoteCarConfig(meshParts, carConfig = {}) {
+  if (!meshParts) return;
+
+  if (carConfig.color !== undefined) {
+    meshParts.paintMat.color.set(carConfig.color || '#d62828');
+  }
+
+  const hasWing = Boolean(carConfig.rearWing ?? carConfig.wing);
+  meshParts.rearWingGroup.visible = hasWing;
+
+  const hasFog = Boolean(carConfig.fogLights ?? carConfig.fog);
+  meshParts.fogLightGroup.visible = hasFog;
+  meshParts.fogSpotLight.visible = false; // Tắt SpotLight động cho xe đối thủ để tối ưu FPS
+
+  const rideHeight =
+    carConfig.rideHeight !== undefined
+      ? Number(carConfig.rideHeight) || 0
+      : (Number(carConfig.height) || 0) * 0.01;
+  meshParts.chassis.position.y = THREE.MathUtils.clamp(rideHeight, -0.1, 0.18);
+}
+
+function disposeObject3D(obj) {
+  obj.traverse((child) => {
+    if (child.isMesh) {
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => m.dispose());
+        } else {
+          child.material.dispose();
+        }
+      }
+    }
+  });
+}
+
+export function createNetwork({
+  scene,
+  world,
+  serverUrl = DEFAULT_SERVER_URL,
+  onRoomJoined,
+  onRoomUpdated,
+  onRaceStarting,
+  onJoinError,
+  onRoomCountChange
+} = {}) {
+  let socket = null;
+  let myPlayerId = null;
+  let currentRoomId = null;
+  let currentMode = 'FREE_ROAM';
+  let currentStatus = 'FREE_ROAM';
+  let currentHostId = null;
+  let roomPlayersData = {};
+  let lastSendTime = 0;
+  const SEND_INTERVAL_MS = 33;
+
+  const remotePlayers = new Map();
+  const tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  function emitRoomUpdated() {
+    if (typeof onRoomUpdated === 'function' && currentRoomId) {
+      onRoomUpdated({
+        roomId: currentRoomId,
+        mode: currentMode,
+        status: currentStatus,
+        hostId: currentHostId,
+        myId: myPlayerId,
+        players: roomPlayersData
+      });
+    }
+  }
+
+  function notifyCount() {
+    if (typeof onRoomCountChange === 'function' && currentRoomId) {
+      onRoomCountChange({
+        roomId: currentRoomId,
+        mode: currentMode,
+        playerCount: Object.keys(roomPlayersData).length || remotePlayers.size + 1
+      });
+    }
+  }
+
+  function removeRemotePlayer(id) {
+    const entry = remotePlayers.get(id);
+    if (!entry) return;
+
+    if (entry.nameplate?.userData?.dispose) {
+      entry.nameplate.userData.dispose();
+    }
+    if (entry.mesh) {
+      scene?.remove(entry.mesh);
+      disposeObject3D(entry.mesh);
+    }
+    remotePlayers.delete(id);
+  }
+
+  function clearAllRemotePlayers() {
+    for (const id of Array.from(remotePlayers.keys())) {
+      removeRemotePlayer(id);
+    }
+    roomPlayersData = {};
+  }
+
+  function applyTransformFromData(entry, data) {
+    if (!data) return;
+    entry.targetPos.set(
+      Number(data.x) || 0,
+      Number(data.y) || 0,
+      Number(data.z) || 0
+    );
+
+    if (
+      data.qx !== undefined &&
+      data.qy !== undefined &&
+      data.qz !== undefined &&
+      data.qw !== undefined
+    ) {
+      entry.targetQuat
+        .set(
+          Number(data.qx) || 0,
+          Number(data.qy) || 0,
+          Number(data.qz) || 0,
+          Number(data.qw) ?? 1
+        )
+        .normalize();
+    } else {
+      tempEuler.set(
+        Number(data.rx) || 0,
+        Number(data.ry) || 0,
+        Number(data.rz) || 0
+      );
+      entry.targetQuat.setFromEuler(tempEuler);
+    }
+
+    entry.speed = Number(data.speed) || 0;
+  }
+
+  function spawnRemotePlayer(player) {
+    if (!player || !player.id || player.id === myPlayerId) return;
+    if (remotePlayers.has(player.id)) {
+      removeRemotePlayer(player.id);
+    }
+
+    const meshParts = buildCarMesh(player.carConfig?.color || '#d62828');
+    applyRemoteCarConfig(meshParts, player.carConfig || {});
+
+    const nameplate = createNameplate(player.name || 'Racer');
+    meshParts.car.add(nameplate);
+
+    const entry = {
+      id: player.id,
+      name: player.name || 'Racer',
+      carConfig: player.carConfig || {},
+      mesh: meshParts.car,
+      meshParts,
+      nameplate,
+      targetPos: new THREE.Vector3(),
+      targetQuat: new THREE.Quaternion(),
+      speed: 0
+    };
+
+    applyTransformFromData(entry, player);
+    meshParts.car.position.copy(entry.targetPos);
+    meshParts.car.quaternion.copy(entry.targetQuat);
+
+    scene?.add(meshParts.car);
+    remotePlayers.set(player.id, entry);
+  }
+
+  function snapRemotePlayersToGrid(slots = {}) {
+    if (!world?.getGridSpawn) return;
+
+    Object.entries(slots).forEach(([playerId, slotIndex]) => {
+      const entry = remotePlayers.get(playerId);
+      if (!entry) return;
+
+      const spawn = world.getGridSpawn(slotIndex);
+      entry.targetPos.set(spawn.x, spawn.y, spawn.z);
+      tempEuler.set(spawn.pitch, spawn.yaw, 0);
+      entry.targetQuat.setFromEuler(tempEuler);
+      entry.speed = 0;
+
+      entry.mesh.position.copy(entry.targetPos);
+      entry.mesh.quaternion.copy(entry.targetQuat);
+    });
+  }
+
+  function setupSocketListeners(s) {
+    s.on('room_joined', (payload) => {
+      clearAllRemotePlayers();
+
+      myPlayerId = payload.playerId || s.id;
+      currentRoomId = payload.roomId;
+      currentMode = payload.mode || 'FREE_ROAM';
+      currentStatus = payload.status || 'FREE_ROAM';
+      currentHostId = payload.hostId || myPlayerId;
+      roomPlayersData = { ...(payload.players || {}) };
+
+      Object.values(roomPlayersData).forEach((p) => {
+        if (p.id !== myPlayerId) {
+          spawnRemotePlayer(p);
+        }
+      });
+
+      if (typeof onRoomJoined === 'function') {
+        onRoomJoined({
+          roomId: currentRoomId,
+          mode: currentMode,
+          status: currentStatus,
+          hostId: currentHostId,
+          myId: myPlayerId,
+          players: roomPlayersData,
+          playerCount: Object.keys(roomPlayersData).length
+        });
+      }
+      notifyCount();
+    });
+
+    s.on('join_error', (payload) => {
+      currentRoomId = null;
+      const msg = payload?.message || 'Không thể vào phòng. Vui lòng thử lại.';
+      if (typeof onJoinError === 'function') {
+        onJoinError(msg);
+      }
+    });
+
+    s.on('player_joined', (payload) => {
+      const player = payload?.player || payload;
+      if (!player || !player.id) return;
+
+      if (payload?.hostId) currentHostId = payload.hostId;
+      if (payload?.status) currentStatus = payload.status;
+
+      roomPlayersData[player.id] = player;
+      spawnRemotePlayer(player);
+      emitRoomUpdated();
+      notifyCount();
+    });
+
+    s.on('player_moved', (data) => {
+      const entry = remotePlayers.get(data?.id);
+      if (!entry) return;
+      applyTransformFromData(entry, data);
+    });
+
+    s.on('player_car_updated', ({ id, carConfig }) => {
+      if (roomPlayersData[id]) {
+        roomPlayersData[id].carConfig = {
+          ...roomPlayersData[id].carConfig,
+          ...carConfig
+        };
+      }
+      const entry = remotePlayers.get(id);
+      if (entry) {
+        entry.carConfig = { ...entry.carConfig, ...carConfig };
+        applyRemoteCarConfig(entry.meshParts, entry.carConfig);
+      }
+      emitRoomUpdated();
+    });
+
+    s.on('player_left', (payload) => {
+      const leftId = typeof payload === 'string' ? payload : payload?.playerId;
+      if (!leftId) return;
+
+      if (payload && typeof payload === 'object') {
+        if (payload.hostId) currentHostId = payload.hostId;
+        if (payload.status) currentStatus = payload.status;
+      }
+
+      delete roomPlayersData[leftId];
+      removeRemotePlayer(leftId);
+      emitRoomUpdated();
+      notifyCount();
+    });
+
+    s.on('race_starting', (payload) => {
+      currentStatus = 'RACING';
+      const slots = payload?.slots || {};
+      const countdownSec = payload?.countdownSec ?? 3;
+      snapRemotePlayersToGrid(slots);
+
+      if (typeof onRaceStarting === 'function') {
+        onRaceStarting({
+          roomId: currentRoomId,
+          mySlot: slots[myPlayerId] ?? 0,
+          slots,
+          countdownSec
+        });
+      }
+    });
+
+    s.on('disconnect', () => {
+      currentRoomId = null;
+      currentStatus = 'FREE_ROAM';
+      clearAllRemotePlayers();
+    });
+
+    s.on('connect_error', () => {
+      if (!currentRoomId && typeof onJoinError === 'function') {
+        onJoinError('Không kết nối được tới máy chủ Multiplayer. Hãy kiểm tra server.');
+      }
+    });
+  }
+
+  function connectAndJoin({ action = 'join', name, roomId, mode = 'FREE_ROAM', carConfig }) {
+    if (!socket) {
+      socket = io(serverUrl, {
+        transports: ['websocket', 'polling'],
+        autoConnect: false
+      });
+      setupSocketListeners(socket);
+    }
+
+    const emitJoin = () => {
+      socket.emit('join_room', { action, name, roomId, mode, carConfig });
+    };
+
+    if (socket.connected) {
+      emitJoin();
+    } else {
+      socket.once('connect', emitJoin);
+      socket.connect();
+    }
+  }
+
+  function startRace() {
+    if (!socket || !socket.connected || !currentRoomId) return;
+    socket.emit('start_race');
+  }
+
+  function leaveRoom() {
+    if (socket && socket.connected && currentRoomId) {
+      socket.emit('leave_room');
+    }
+    currentRoomId = null;
+    currentStatus = 'FREE_ROAM';
+    clearAllRemotePlayers();
+  }
+
+  function sendPlayerState(state) {
+    if (!socket || !socket.connected || !currentRoomId || !state) return;
+    const now = performance.now();
+    if (now - lastSendTime < SEND_INTERVAL_MS) return;
+    lastSendTime = now;
+
+    socket.emit('player_move', state);
+  }
+
+  function sendCarConfig(carConfig) {
+    if (!socket || !socket.connected || !currentRoomId || !carConfig) return;
+    if (myPlayerId && roomPlayersData[myPlayerId]) {
+      roomPlayersData[myPlayerId].carConfig = { ...carConfig };
+    }
+    socket.emit('update_car', carConfig);
+  }
+
+  // Nội suy mượt vị trí (lerp) & góc xoay (slerp) xe đối thủ
+  function update(dt) {
+    if (!dt || remotePlayers.size === 0) return;
+    const alpha = 1 - Math.exp(-dt * 15);
+
+    for (const entry of remotePlayers.values()) {
+      entry.mesh.position.lerp(entry.targetPos, alpha);
+      entry.mesh.quaternion.slerp(entry.targetQuat, alpha);
+
+      const wheels = entry.meshParts?.wheels;
+      if (wheels && entry.speed) {
+        const spin = (entry.speed * dt) / 0.4;
+        for (let i = 0; i < wheels.length; i++) {
+          wheels[i].wheel.rotation.x += spin;
+        }
+      }
+    }
+  }
+
+  function isConnected() {
+    return Boolean(socket && socket.connected && currentRoomId);
+  }
+
+  return {
+    connectAndJoin,
+    startRace,
+    leaveRoom,
+    sendPlayerState,
+    sendCarConfig,
+    update,
+    isConnected
+  };
+}
