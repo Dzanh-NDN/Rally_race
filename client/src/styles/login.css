@@ -1,14 +1,24 @@
 /* Ẩn HUD & nút thao tác khi chưa vào đường đua hoặc đang trong Lobby */
 body.login-open #top-actions,
+body.login-open #toast-container,
 body.login-open #controls-hud,
 body.login-open #steer-hud,
 body.login-open #dash-hud,
-body.lobby-open #top-actions,
 body.lobby-open #controls-hud,
 body.lobby-open #steer-hud,
 body.lobby-open #dash-hud {
   opacity: 0;
   pointer-events: none;
+}
+
+/* Trong Lobby: giữ nút Thoát phòng nổi ở góc trên phải, ẩn Garage & Cài đặt */
+body.lobby-open #top-actions {
+  z-index: 60;
+}
+
+body.lobby-open #garage-btn,
+body.lobby-open #settings-btn {
+  display: none;
 }
 
 /* Nền Overlay mờ kính chung cho Login và Lobby */

@@ -79,19 +79,31 @@ function leaveCurrentRoom(socket) {
 
   const room = rooms.get(roomId);
   if (room) {
+    const leavingPlayer = room.players.get(socket.id);
+    const playerName = leavingPlayer?.name || 'Racer';
+
     room.players.delete(socket.id);
     if (room.players.size === 0) {
       rooms.delete(roomId);
       console.log(`[Server] Phòng ${roomId} trống, đã xóa khỏi RAM.`);
     } else {
+      let newHostId = null;
+      let newHostName = null;
+
       // Nếu chủ phòng rời đi, tự động chuyển quyền [HOST] cho người tiếp theo
       if (room.hostId === socket.id) {
-        const nextHost = room.players.keys().next().value;
-        room.hostId = nextHost;
+        const nextHostId = room.players.keys().next().value;
+        room.hostId = nextHostId;
+        newHostId = nextHostId;
+        newHostName = room.players.get(nextHostId)?.name || 'Racer';
       }
+
       socket.to(roomId).emit('player_left', {
         playerId: socket.id,
+        playerName,
         hostId: room.hostId,
+        newHostId,
+        newHostName,
         status: room.status
       });
     }
@@ -225,11 +237,13 @@ io.on('connection', (socket) => {
       status: room.status,
       hostId: room.hostId,
       playerId: socket.id,
+      playerName: playerData.name,
       players: Object.fromEntries(room.players.entries())
     });
 
     socket.to(room.id).emit('player_joined', {
       player: playerData,
+      playerName: playerData.name,
       hostId: room.hostId,
       status: room.status
     });
