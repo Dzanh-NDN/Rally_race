@@ -49,6 +49,8 @@ export function createNetwork({
   serverUrl = DEFAULT_SERVER_URL,
   onRoomJoined,
   onRoomUpdated,
+  onPlayerJoined,
+  onPlayerLeft,
   onRaceStarting,
   onJoinError,
   onRoomCountChange
@@ -214,6 +216,7 @@ export function createNetwork({
           status: currentStatus,
           hostId: currentHostId,
           myId: myPlayerId,
+          playerName: payload.playerName || roomPlayersData[myPlayerId]?.name || 'Bạn',
           players: roomPlayersData,
           playerCount: Object.keys(roomPlayersData).length
         });
@@ -240,6 +243,14 @@ export function createNetwork({
       spawnRemotePlayer(player);
       emitRoomUpdated();
       notifyCount();
+
+      if (typeof onPlayerJoined === 'function') {
+        onPlayerJoined({
+          playerId: player.id,
+          playerName: payload?.playerName || player.name || 'Racer',
+          hostId: currentHostId
+        });
+      }
     });
 
     s.on('player_moved', (data) => {
@@ -267,15 +278,39 @@ export function createNetwork({
       const leftId = typeof payload === 'string' ? payload : payload?.playerId;
       if (!leftId) return;
 
+      const leftName =
+        (typeof payload === 'object' && payload?.playerName) ||
+        roomPlayersData[leftId]?.name ||
+        'Racer';
+      let newHostId = null;
+      let newHostName = null;
+
       if (payload && typeof payload === 'object') {
         if (payload.hostId) currentHostId = payload.hostId;
         if (payload.status) currentStatus = payload.status;
+        if (payload.newHostId) {
+          newHostId = payload.newHostId;
+          newHostName =
+            payload.newHostName ||
+            roomPlayersData[newHostId]?.name ||
+            'Racer';
+        }
       }
 
       delete roomPlayersData[leftId];
       removeRemotePlayer(leftId);
       emitRoomUpdated();
       notifyCount();
+
+      if (typeof onPlayerLeft === 'function') {
+        onPlayerLeft({
+          playerId: leftId,
+          playerName: leftName,
+          hostId: currentHostId,
+          newHostId,
+          newHostName
+        });
+      }
     });
 
     s.on('race_starting', (payload) => {
@@ -346,6 +381,7 @@ export function createNetwork({
     }
     currentRoomId = null;
     currentStatus = 'FREE_ROAM';
+    currentHostId = null;
     clearAllRemotePlayers();
   }
 

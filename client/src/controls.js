@@ -19,7 +19,6 @@ export function createControls({
   let steerSensitivity = 1.0;
   let isSettingsOpen = false;
   let ignoreNextUnlock = false;
-
   let steerOffset = 0; // [-250, +250]
   let lastSteerTime = performance.now();
 
@@ -47,6 +46,13 @@ export function createControls({
   const cardTransAuto = document.getElementById('card-trans-auto');
   const cardTransManual = document.getElementById('card-trans-manual');
   const camNameEl = document.getElementById('cam-name');
+
+  function isMenuOrLobbyOpen() {
+    return (
+      document.body.classList.contains('login-open') ||
+      document.body.classList.contains('lobby-open')
+    );
+  }
 
   function syncControlUI() {
     const isMouse = controlMode === 'mouse';
@@ -80,13 +86,12 @@ export function createControls({
   }
 
   function openSettings() {
-    if (isSettingsOpen) return;
+    if (isSettingsOpen || isMenuOrLobbyOpen()) return;
     isSettingsOpen = true;
     settingsOverlay.classList.add('open');
     for (const k in keys) keys[k] = false;
     mouseLeft = false;
     mouseRight = false;
-
     if (document.pointerLockElement === canvas && document.exitPointerLock) {
       ignoreNextUnlock = true;
       document.exitPointerLock();
@@ -98,11 +103,31 @@ export function createControls({
     isSettingsOpen = false;
     settingsOverlay.classList.remove('open');
     if (onResume) onResume();
-    if (lockIfMouse && controlMode === 'mouse' && document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+    if (
+      lockIfMouse &&
+      !isMenuOrLobbyOpen() &&
+      controlMode === 'mouse' &&
+      document.pointerLockElement !== canvas &&
+      canvas.requestPointerLock
+    ) {
       try {
         canvas.requestPointerLock();
       } catch (_) {}
     }
+  }
+
+  function exitToMenu() {
+    isSettingsOpen = false;
+    settingsOverlay.classList.remove('open');
+    for (const k in keys) keys[k] = false;
+    mouseLeft = false;
+    mouseRight = false;
+    steerOffset = 0;
+    if (document.pointerLockElement === canvas && document.exitPointerLock) {
+      ignoreNextUnlock = true;
+      document.exitPointerLock();
+    }
+    syncControlUI();
   }
 
   function cycleCameraMode() {
@@ -142,7 +167,7 @@ export function createControls({
   });
 
   canvas.addEventListener('click', () => {
-    if (isSettingsOpen) return;
+    if (isSettingsOpen || isMenuOrLobbyOpen()) return;
     if (controlMode === 'mouse' && document.pointerLockElement !== canvas && canvas.requestPointerLock) {
       canvas.requestPointerLock();
     }
@@ -155,7 +180,7 @@ export function createControls({
       mouseRight = false;
       if (ignoreNextUnlock) {
         ignoreNextUnlock = false;
-      } else if (controlMode === 'mouse' && !isSettingsOpen) {
+      } else if (controlMode === 'mouse' && !isSettingsOpen && !isMenuOrLobbyOpen()) {
         openSettings();
       }
     }
@@ -163,7 +188,7 @@ export function createControls({
   });
 
   document.addEventListener('mousemove', (e) => {
-    if (isSettingsOpen || controlMode !== 'mouse') return;
+    if (isSettingsOpen || isMenuOrLobbyOpen() || controlMode !== 'mouse') return;
     if (document.pointerLockElement !== canvas) return;
     if (e.movementX !== 0) {
       steerOffset = THREE.MathUtils.clamp(
@@ -176,7 +201,7 @@ export function createControls({
   });
 
   window.addEventListener('mousedown', (e) => {
-    if (isSettingsOpen || controlMode !== 'mouse') return;
+    if (isSettingsOpen || isMenuOrLobbyOpen() || controlMode !== 'mouse') return;
     if (document.pointerLockElement !== canvas) return;
     if (e.button === 0) mouseLeft = true;
     if (e.button === 2) mouseRight = true;
@@ -190,6 +215,7 @@ export function createControls({
   window.addEventListener('contextmenu', (e) => e.preventDefault());
 
   window.addEventListener('keydown', (e) => {
+    if (isMenuOrLobbyOpen()) return;
     if (
       ['Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(
         e.code
@@ -203,7 +229,6 @@ export function createControls({
       return;
     }
     if (isSettingsOpen) return;
-
     keys[e.code] = true;
     if (e.repeat) return;
 
@@ -257,8 +282,8 @@ export function createControls({
       const kbRight = keys['KeyD'] || keys['ArrowRight'];
       const kbLeft = keys['KeyA'] || keys['ArrowLeft'];
       const kbInput = (kbRight ? 1 : 0) - (kbLeft ? 1 : 0);
-
       const rampRate = (MAX_STEER_RANGE / 0.25) * steerSensitivity;
+
       if (kbInput !== 0) {
         const counterBoost = kbInput * steerOffset < 0 ? 1.35 : 1.0;
         steerOffset = THREE.MathUtils.clamp(
@@ -344,6 +369,7 @@ export function createControls({
     resetSteer: () => {
       steerOffset = 0;
     },
+    exitToMenu,
     updateCamera,
     isPaused: () => isSettingsOpen
   };

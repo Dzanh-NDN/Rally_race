@@ -54,7 +54,6 @@
               <div class="race-mode-title">🛣 CHẠY TỰ DO</div>
               <div class="race-mode-desc">Vào thẳng đường đèo, chạy tự do, bạn bè vào/ra bất kỳ lúc nào.</div>
             </label>
-
             <label class="race-mode-card" id="mode-card-race">
               <input type="radio" name="roomMode" value="RACE" />
               <div class="race-mode-title">🏁 ĐUA TRANH HẠNG</div>
@@ -107,9 +106,13 @@
     <div id="countdown-text">3</div>
   </div>
 
+  <!-- Khung thông báo nổi vào/rời phòng -->
+  <div id="toast-container" aria-live="polite"></div>
+
   <div id="top-actions">
-    <button id="garage-btn">🔧 GARAGE (Tab)</button>
-    <button id="settings-btn">⚙ Cài đặt (Esc)</button>
+    <button id="garage-btn" type="button">🔧 GARAGE (Tab)</button>
+    <button id="settings-btn" type="button">⚙ Cài đặt (Esc)</button>
+    <button id="leave-room-btn" type="button">🚪 Thoát phòng</button>
   </div>
 
   <!-- Bảng Garage Độ Xe -->
@@ -221,6 +224,7 @@
 
       <div class="setting-section">
         <div class="setting-label">Chọn phong cách lái</div>
+
         <label class="mode-card active" id="card-mouse">
           <div class="mode-title">
             <input type="radio" name="ctrlMode" value="mouse" checked />
@@ -248,7 +252,6 @@
             </div>
             <div class="mode-desc" style="padding-left:20px; font-size:11px;">Tự động sang số tiến/lùi thông minh</div>
           </label>
-
           <label class="mode-card active" id="card-trans-manual" style="flex:1; margin-bottom:0; padding:8px 10px;">
             <div class="mode-title" style="font-size:13px; margin-bottom:2px;">
               <input type="radio" name="transMode" value="manual" checked />

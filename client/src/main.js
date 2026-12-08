@@ -34,7 +34,6 @@ scene.background = new THREE.Color(FOG_COLOR);
 scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0046);
 
 const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 650);
-
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -44,7 +43,6 @@ document.body.appendChild(renderer.domElement);
 
 // ---------- Ánh sáng ----------
 scene.add(new THREE.HemisphereLight(0xdaf0ff, 0x4b6b38, 0.65));
-
 const sun = new THREE.DirectionalLight(0xfff1d0, 1.05);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -57,6 +55,39 @@ const carCtrl = createCar(scene, world);
 const clock = new THREE.Clock();
 
 const roomBadgeEl = document.getElementById('room-badge');
+const toastContainerEl = document.getElementById('toast-container');
+const leaveRoomBtn = document.getElementById('leave-room-btn');
+
+const TOAST_DURATION_MS = 3500;
+const TOAST_FADE_MS = 350;
+const MAX_TOASTS = 5;
+
+function showToast(message, type = 'join') {
+  if (!toastContainerEl || !message) return;
+
+  while (toastContainerEl.children.length >= MAX_TOASTS) {
+    toastContainerEl.firstElementChild?.remove();
+  }
+
+  const item = document.createElement('div');
+  item.className = `toast-item toast-${type}`;
+  item.textContent = message;
+  toastContainerEl.appendChild(item);
+
+  setTimeout(() => {
+    item.classList.add('leaving');
+  }, TOAST_DURATION_MS - TOAST_FADE_MS);
+
+  setTimeout(() => {
+    item.remove();
+  }, TOAST_DURATION_MS);
+}
+
+function clearToasts() {
+  if (toastContainerEl) {
+    toastContainerEl.innerHTML = '';
+  }
+}
 
 function updateRoomBadge(roomId, mode, playerCount) {
   if (!roomBadgeEl) return;
@@ -81,13 +112,16 @@ function placeCarAtGridSlot(slotIndex) {
 
 // ---------- Khởi tạo Mạng Multiplayer & Giao diện Login/Lobby ----------
 let controls = null;
+let garage = null;
 let loginUI = null;
 
 const network = createNetwork({
   scene,
   world,
-  onRoomJoined: ({ roomId, mode, status, hostId, myId, players, playerCount }) => {
+  onRoomJoined: ({ roomId, mode, status, hostId, myId, playerName, players, playerCount }) => {
+    clearToasts();
     updateRoomBadge(roomId, mode, playerCount);
+    showToast(`${playerName} đã vào phòng`, 'join');
 
     if (mode === 'RACE' && status === 'WAITING') {
       // Vào màn hình Phòng chờ Lobby và giữ khóa xe
@@ -104,6 +138,15 @@ const network = createNetwork({
   onRoomUpdated: ({ roomId, hostId, myId, players }) => {
     if (loginUI.isLobbyOpen()) {
       loginUI.updateLobby({ roomId, hostId, myId, players });
+    }
+  },
+  onPlayerJoined: ({ playerName }) => {
+    showToast(`${playerName} đã vào phòng`, 'join');
+  },
+  onPlayerLeft: ({ playerName, newHostName }) => {
+    showToast(`${playerName} đã rời phòng`, 'leave');
+    if (newHostName) {
+      showToast(`👑 ${newHostName} trở thành chủ phòng mới`, 'host');
     }
   },
   onRaceStarting: ({ mySlot, countdownSec }) => {
@@ -130,12 +173,59 @@ const network = createNetwork({
   },
   onJoinError: (message) => {
     updateRoomBadge('', '', 0);
+    clearToasts();
     loginUI.show(message);
   },
   onRoomCountChange: ({ roomId, mode, playerCount }) => {
     updateRoomBadge(roomId, mode, playerCount);
   }
 });
+
+// ---------- Phần tử HUD ----------
+const speedEl = document.getElementById('speed');
+const surfaceEl = document.getElementById('surface');
+const gearBoxEl = document.getElementById('gear-box');
+const rpmValEl = document.getElementById('rpm-val');
+const rpmFillEl = document.getElementById('rpm-bar-fill');
+const steerNeedleEl = document.getElementById('steer-needle');
+
+function updateHUD(hud) {
+  speedEl.textContent = hud.speedKmh;
+  surfaceEl.textContent = hud.surfaceText;
+  surfaceEl.className = hud.surfaceWarn ? 'warn' : '';
+  gearBoxEl.textContent = hud.gearLabel;
+  gearBoxEl.className = hud.gear === -1 ? 'rev' : hud.gear === 0 ? 'neu' : '';
+  rpmValEl.textContent = hud.rpmInt;
+  rpmValEl.classList.toggle('redline', hud.rpmInt >= 7750);
+  rpmFillEl.style.width = (((hud.rpmInt - 1000) / 7000) * 100).toFixed(1) + '%';
+  steerNeedleEl.style.left = (50 + hud.steerNorm * 46).toFixed(2) + '%';
+  steerNeedleEl.classList.toggle('maxed', Math.abs(hud.steerNorm) >= 0.88);
+}
+
+function resetInGameState() {
+  garage?.close();
+  controls?.exitToMenu();
+  carCtrl.resetCar(0);
+  updateRoomBadge('', '', 0);
+  updateHUD({
+    speedKmh: 0,
+    surfaceText: 'Đất phẳng',
+    surfaceWarn: false,
+    gearLabel: '1',
+    gear: 1,
+    rpmInt: 1000,
+    steerNorm: 0
+  });
+  clearToasts();
+}
+
+function performLeaveRoom(showMenuAfter = true) {
+  network.leaveRoom();
+  resetInGameState();
+  if (showMenuAfter) {
+    loginUI.show();
+  }
+}
 
 // Đăng ký loginUI trước createControls để chặn phím lái xe khi Login/Lobby/Countdown mở
 loginUI = createLoginUI({
@@ -148,10 +238,17 @@ loginUI = createLoginUI({
     network.startRace();
   },
   onLeaveRoom: () => {
-    network.leaveRoom();
-    updateRoomBadge('', '', 0);
+    performLeaveRoom(false);
   }
 });
+
+if (leaveRoomBtn) {
+  leaveRoomBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+  leaveRoomBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    performLeaveRoom(true);
+  });
+}
 
 // ---------- Điều khiển & Garage ----------
 controls = createControls({
@@ -178,7 +275,7 @@ controls = createControls({
 let orbitAngle = 0.75;
 const orbitLookTarget = new THREE.Vector3();
 
-const garage = createGarage({
+garage = createGarage({
   carCtrl,
   onOpenChange: (opened) => {
     clock.getDelta();
@@ -193,30 +290,6 @@ const garage = createGarage({
   }
 });
 
-// ---------- Phần tử HUD ----------
-const speedEl = document.getElementById('speed');
-const surfaceEl = document.getElementById('surface');
-const gearBoxEl = document.getElementById('gear-box');
-const rpmValEl = document.getElementById('rpm-val');
-const rpmFillEl = document.getElementById('rpm-bar-fill');
-const steerNeedleEl = document.getElementById('steer-needle');
-
-function updateHUD(hud) {
-  speedEl.textContent = hud.speedKmh;
-  surfaceEl.textContent = hud.surfaceText;
-  surfaceEl.className = hud.surfaceWarn ? 'warn' : '';
-
-  gearBoxEl.textContent = hud.gearLabel;
-  gearBoxEl.className = hud.gear === -1 ? 'rev' : hud.gear === 0 ? 'neu' : '';
-
-  rpmValEl.textContent = hud.rpmInt;
-  rpmValEl.classList.toggle('redline', hud.rpmInt >= 7750);
-  rpmFillEl.style.width = (((hud.rpmInt - 1000) / 7000) * 100).toFixed(1) + '%';
-
-  steerNeedleEl.style.left = (50 + hud.steerNorm * 46).toFixed(2) + '%';
-  steerNeedleEl.classList.toggle('maxed', Math.abs(hud.steerNorm) >= 0.88);
-}
-
 // ---------- Game Loop ----------
 controls.updateCamera(true, 0, carCtrl.state);
 
@@ -227,7 +300,6 @@ function updateOrbitCamera(dt, speed = 0.48) {
   const camZ = carPos.z + Math.cos(orbitAngle) * 5.6;
   const groundMinY = world.getSurfaceInfo(camX, camZ).y + 0.9;
   const camY = Math.max(groundMinY, carPos.y + 1.85);
-
   camera.position.lerp(new THREE.Vector3(camX, camY, camZ), 1 - Math.exp(-dt * 8));
   orbitLookTarget.set(carPos.x, carPos.y + 0.85, carPos.z);
   camera.lookAt(orbitLookTarget);
@@ -257,9 +329,7 @@ function loop() {
     updateOrbitCamera(dt, 0.48);
   } else if (!controls.isPaused()) {
     const hud = carCtrl.update(dt, controls);
-
     controls.updateCamera(false, dt, carCtrl.state);
-
     sun.position.set(
       carCtrl.car.position.x + 40,
       carCtrl.car.position.y + 60,
@@ -288,9 +358,9 @@ function loop() {
 
   // Luôn nội suy mượt xe đối thủ
   network.update(dt);
-
   renderer.render(scene, camera);
 }
+
 loop();
 
 window.addEventListener('resize', () => {

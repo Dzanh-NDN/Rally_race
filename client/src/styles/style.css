@@ -12,7 +12,7 @@ canvas {
   cursor: crosshair;
 }
 
-/* Cụm nút góc trên phải (GARAGE & Cài đặt) */
+/* Cụm nút góc trên phải (GARAGE, Cài đặt & Thoát phòng) */
 #top-actions {
   position: fixed;
   top: 16px;
@@ -23,7 +23,8 @@ canvas {
 }
 
 #garage-btn,
-#settings-btn {
+#settings-btn,
+#leave-room-btn {
   padding: 8px 14px;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.2);
@@ -32,7 +33,7 @@ canvas {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s, transform 0.1s;
+  transition: background 0.15s, border-color 0.15s, transform 0.1s;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25);
 }
 
@@ -41,14 +42,91 @@ canvas {
   color: #ffcc80;
 }
 
+#leave-room-btn {
+  border-color: rgba(255, 82, 82, 0.5);
+  background: rgba(68, 18, 18, 0.84);
+  color: #ffcdd2;
+}
+
 #garage-btn:hover,
 #settings-btn:hover {
   background: rgba(45, 28, 20, 0.94);
 }
 
+#leave-room-btn:hover {
+  background: rgba(183, 28, 28, 0.92);
+  border-color: rgba(255, 138, 128, 0.75);
+  color: #fff;
+}
+
 #garage-btn:active,
-#settings-btn:active {
+#settings-btn:active,
+#leave-room-btn:active {
   transform: scale(0.97);
+}
+
+/* Khung Toast Notification (Activity Feed) góc trên phải, ngay dưới cụm nút */
+#toast-container {
+  position: fixed;
+  top: 62px;
+  right: 16px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+  max-width: min(320px, calc(100vw - 32px));
+}
+
+.toast-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: rgba(20, 14, 11, 0.88);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left-width: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  animation: toastSlideIn 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.toast-item.toast-join {
+  border-left-color: #4caf50;
+  color: #a5f3b4;
+}
+
+.toast-item.toast-leave {
+  border-left-color: #ff5722;
+  color: #ffab91;
+}
+
+.toast-item.toast-host {
+  border-left-color: #ffb74d;
+  color: #ffe082;
+}
+
+.toast-item.leaving {
+  opacity: 0;
+  transform: translateX(22px);
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
 /* Ẩn HUD lái xe khi đang mở Garage để ngắm xe rõ nét */
@@ -319,9 +397,11 @@ body.garage-open #dash-hud {
   background: rgba(15, 10, 8, 0.55);
   backdrop-filter: blur(4px);
 }
+
 #settings-overlay.open {
   display: flex;
 }
+
 #settings-panel {
   width: 380px;
   max-width: calc(100vw - 32px);
@@ -332,6 +412,7 @@ body.garage-open #dash-hud {
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
 }
+
 #settings-panel h2 {
   margin: 0 0 14px;
   font-size: 18px;
@@ -340,9 +421,11 @@ body.garage-open #dash-hud {
   justify-content: space-between;
   align-items: center;
 }
+
 .setting-section {
   margin-bottom: 16px;
 }
+
 .setting-label {
   font-size: 12px;
   font-weight: 700;
@@ -362,13 +445,16 @@ body.garage-open #dash-hud {
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
 }
+
 .mode-card:hover {
   background: rgba(255, 255, 255, 0.09);
 }
+
 .mode-card.active {
   border-color: #ffb74d;
   background: rgba(255, 183, 77, 0.12);
 }
+
 .mode-title {
   font-size: 14px;
   font-weight: 700;
@@ -378,6 +464,7 @@ body.garage-open #dash-hud {
   align-items: center;
   gap: 8px;
 }
+
 .mode-desc {
   font-size: 12px;
   color: #d7ccc8;
@@ -390,11 +477,13 @@ body.garage-open #dash-hud {
   align-items: center;
   gap: 12px;
 }
+
 .slider-row input[type="range"] {
   flex: 1;
   accent-color: #ffb74d;
   cursor: pointer;
 }
+
 #sens-val {
   min-width: 42px;
   text-align: right;
@@ -415,6 +504,7 @@ body.garage-open #dash-hud {
   cursor: pointer;
   transition: background 0.15s;
 }
+
 #resume-btn:hover {
   background: #f57c00;
 }
@@ -433,9 +523,11 @@ body.garage-open #dash-hud {
   pointer-events: none;
   border: 1px solid rgba(255, 255, 255, 0.1);
 }
+
 #controls-hud b {
   color: #ffcc80;
 }
+
 #lock-badge {
   display: inline-block;
   margin-bottom: 4px;
@@ -447,9 +539,11 @@ body.garage-open #dash-hud {
   background: #e65100;
   color: #fff;
 }
+
 #lock-badge.locked {
   background: #2e7d32;
 }
+
 #lock-badge.kb {
   background: #1565c0;
 }
@@ -464,6 +558,7 @@ body.garage-open #dash-hud {
   pointer-events: none;
   text-align: center;
 }
+
 #steer-label {
   font-size: 11px;
   font-weight: 700;
@@ -473,6 +568,7 @@ body.garage-open #dash-hud {
   margin-bottom: 5px;
   text-transform: uppercase;
 }
+
 #steer-track {
   position: relative;
   height: 14px;
@@ -482,6 +578,7 @@ body.garage-open #dash-hud {
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
   overflow: hidden;
 }
+
 #steer-track::before,
 #steer-track::after {
   content: "";
@@ -491,12 +588,15 @@ body.garage-open #dash-hud {
   width: 12%;
   background: rgba(255, 87, 34, 0.25);
 }
+
 #steer-track::before {
   left: 0;
 }
+
 #steer-track::after {
   right: 0;
 }
+
 #steer-center {
   position: absolute;
   left: 50%;
@@ -507,6 +607,7 @@ body.garage-open #dash-hud {
   background: rgba(255, 255, 255, 0.55);
   z-index: 1;
 }
+
 #steer-needle {
   position: absolute;
   top: 1px;
@@ -520,6 +621,7 @@ body.garage-open #dash-hud {
   z-index: 2;
   transition: background-color 0.08s, box-shadow 0.08s;
 }
+
 #steer-needle.maxed {
   background: #ff3d00;
   box-shadow: 0 0 12px #ff3d00, 0 0 4px #ffab40;
@@ -539,12 +641,14 @@ body.garage-open #dash-hud {
   pointer-events: none;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
+
 .dash-top {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   margin-bottom: 8px;
 }
+
 #gear-box {
   width: 52px;
   height: 52px;
@@ -558,33 +662,40 @@ body.garage-open #dash-hud {
   font-weight: 800;
   color: #ffcc80;
 }
+
 #gear-box.rev {
   border-color: #ff5252;
   color: #ff5252;
 }
+
 #gear-box.neu {
   border-color: #90caf9;
   color: #90caf9;
 }
+
 .speed-wrap {
   text-align: right;
 }
+
 #speed {
   font-size: 38px;
   font-weight: 800;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
+
 .speed-unit {
   font-size: 12px;
   color: #cfd8dc;
   margin-left: 3px;
 }
+
 #surface {
   font-size: 11px;
   color: #bcaaa4;
   margin-top: 2px;
 }
+
 #surface.warn {
   color: #ff8a65;
   font-weight: 700;
@@ -597,16 +708,19 @@ body.garage-open #dash-hud {
   color: #cfd8dc;
   margin-bottom: 4px;
 }
+
 #rpm-val.redline {
   color: #ff5252;
   font-weight: 800;
 }
+
 #rpm-bar-bg {
   height: 10px;
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.12);
   overflow: hidden;
 }
+
 #rpm-bar-fill {
   height: 100%;
   width: 12%;
