@@ -31,6 +31,7 @@ body.lobby-open #settings-btn {
   align-items: center;
   justify-content: center;
   padding: 20px;
+  overflow-y: auto;
   background: radial-gradient(circle at center, rgba(20, 14, 10, 0.35), rgba(12, 8, 6, 0.74));
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -44,8 +45,10 @@ body.lobby-open #settings-btn {
 /* Thẻ form Login trung tâm */
 #login-panel,
 #lobby-panel {
+  position: relative;
   width: 440px;
   max-width: 100%;
+  margin: auto;
   padding: 26px 24px 22px;
   box-sizing: border-box;
   border-radius: 16px;
@@ -285,6 +288,39 @@ body.lobby-open #settings-btn {
 #login-submit-btn:disabled {
   opacity: 0.65;
   cursor: wait;
+}
+
+.login-footer-actions {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+#login-settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 183, 77, 0.38);
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffcc80;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.1s;
+}
+
+#login-settings-btn:hover {
+  background: rgba(255, 183, 77, 0.16);
+  border-color: #ffb74d;
+  color: #fff;
+}
+
+#login-settings-btn:active {
+  transform: scale(0.985);
 }
 
 /* Màn hình Lobby (Chế độ Đua Tranh Hạng) */

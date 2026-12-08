@@ -99,7 +99,8 @@ export function createControls({
   }
 
   function closeSettings(lockIfMouse = false) {
-    if (!isSettingsOpen) return;
+    const isOverlayOpen = settingsOverlay.classList.contains('open');
+    if (!isSettingsOpen && !isOverlayOpen) return;
     isSettingsOpen = false;
     settingsOverlay.classList.remove('open');
     if (onResume) onResume();
@@ -141,6 +142,11 @@ export function createControls({
     else openSettings();
   });
   resumeBtn.addEventListener('click', () => closeSettings(true));
+  settingsOverlay.addEventListener('click', (e) => {
+    if (e.target === settingsOverlay && !isMenuOrLobbyOpen()) {
+      closeSettings(false);
+    }
+  });
 
   document.querySelectorAll('input[name="ctrlMode"]').forEach((radio) => {
     radio.addEventListener('change', (e) => {
@@ -216,12 +222,18 @@ export function createControls({
 
   window.addEventListener('keydown', (e) => {
     if (isMenuOrLobbyOpen()) return;
-    if (
-      ['Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(
-        e.code
-      )
-    ) {
-      e.preventDefault();
+    const isDrivingKey = [
+      'Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+      'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyQ', 'KeyR', 'KeyV', 'KeyC'
+    ].includes(e.code);
+    if (isDrivingKey && (!e.metaKey)) {
+      if (
+        ['Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code) ||
+        e.ctrlKey
+      ) {
+        e.preventDefault();
+      }
     }
     if (e.code === 'Escape' && !e.repeat) {
       if (isSettingsOpen) closeSettings(false);

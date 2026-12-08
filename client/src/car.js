@@ -6,14 +6,14 @@ const CAR_HALF_W = 1.04;
 const CAR_HALF_L = 2.04;
 
 export const GEARS = {
-  '-1': { label: 'R', maxSpeed: 45 / 3.6, accel: 18.0 },
-  '0': { label: 'N', maxSpeed: 0, accel: 0.0 },
-  '1': { label: '1', maxSpeed: 45 / 3.6, accel: 25.0 },
-  '2': { label: '2', maxSpeed: 80 / 3.6, accel: 18.5 },
-  '3': { label: '3', maxSpeed: 120 / 3.6, accel: 14.2 },
-  '4': { label: '4', maxSpeed: 160 / 3.6, accel: 11.0 },
-  '5': { label: '5', maxSpeed: 200 / 3.6, accel: 8.6 },
-  '6': { label: '6', maxSpeed: 240 / 3.6, accel: 6.8 }
+  '-1': { label: 'R', maxSpeed: 48 / 3.6, accel: 20.0, ratio: 3.1 },
+  '0': { label: 'N', maxSpeed: 0, accel: 0.0, ratio: 0 },
+  '1': { label: '1', maxSpeed: 48 / 3.6, accel: 27.5, ratio: 3.45 },
+  '2': { label: '2', maxSpeed: 84 / 3.6, accel: 23.0, ratio: 2.35 },
+  '3': { label: '3', maxSpeed: 122 / 3.6, accel: 19.2, ratio: 1.72 },
+  '4': { label: '4', maxSpeed: 162 / 3.6, accel: 15.8, ratio: 1.32 },
+  '5': { label: '5', maxSpeed: 202 / 3.6, accel: 13.0, ratio: 1.05 },
+  '6': { label: '6', maxSpeed: 245 / 3.6, accel: 10.8, ratio: 0.86 }
 };
 
 function partMesh(geo, mat, x = 0, y = 0, z = 0, cast = true) {
@@ -367,21 +367,21 @@ export function buildCarMesh(bodyColor = 0xd62828) {
   };
 }
 
-// Đường đặc tính mô-men xoắn động cơ theo RPM (luôn có lực kéo rà côn ở vòng tua thấp để đề-pa được ở mọi số)
+// Đường đặc tính mô-men xoắn động cơ theo RPM (tăng lực kéo dải tua thấp/trung để leo đèo mượt từ số 2+)
 function getEngineTorqueFactor(curRpm, curGear, vFwd) {
-  if (curGear === 1 && vFwd < 5 && curRpm >= 1000) {
-    return THREE.MathUtils.clamp(0.72 + (curRpm - 1000) / 14000, 0.72, 1.0);
+  if (curGear === 1 && vFwd < 6 && curRpm >= 1000) {
+    return THREE.MathUtils.clamp(0.78 + (curRpm - 1000) / 14000, 0.78, 1.0);
   }
-  if (curRpm < 1500) {
-    return THREE.MathUtils.lerp(0.26, 0.38, Math.max(0, (curRpm - 1000) / 500));
+  if (curRpm < 1800) {
+    return THREE.MathUtils.lerp(0.56, 0.74, Math.max(0, (curRpm - 1000) / 800));
   }
-  if (curRpm < 2800) {
-    return THREE.MathUtils.lerp(0.38, 0.78, (curRpm - 1500) / 1300);
+  if (curRpm < 3200) {
+    return THREE.MathUtils.lerp(0.74, 0.92, (curRpm - 1800) / 1400);
   }
-  if (curRpm <= 6800) {
-    return THREE.MathUtils.lerp(0.78, 1.0, Math.sin(((curRpm - 2800) / 4000) * Math.PI * 0.65));
+  if (curRpm <= 6600) {
+    return THREE.MathUtils.lerp(0.92, 1.0, Math.sin(((curRpm - 3200) / 3400) * Math.PI * 0.55));
   }
-  return THREE.MathUtils.lerp(0.95, 0.75, (curRpm - 6800) / 1200);
+  return THREE.MathUtils.lerp(0.98, 0.84, Math.max(0, (curRpm - 6600) / 1400));
 }
 
 export function createCar(scene, world) {
@@ -509,6 +509,8 @@ export function createCar(scene, world) {
   // Trạng thái vật lý xe
   let vx = 0;
   let vz = 0;
+  let vy = 0;
+  let wasAirborne = false;
   let yawRate = 0;
   let vibPhase = 0;
   let vibY = 0;
@@ -531,6 +533,8 @@ export function createCar(scene, world) {
     car.rotation.set(-Math.asin(THREE.MathUtils.clamp(ct.y, -0.9, 0.9)), Math.atan2(ct.x, ct.z), 0);
     vx = 0;
     vz = 0;
+    vy = 0;
+    wasAirborne = false;
     yawRate = 0;
     vibY = 0;
     gear = 1;
@@ -545,6 +549,25 @@ export function createCar(scene, world) {
     chassis.rotation.set(0, 0, 0);
   }
   resetCar(0);
+
+  function teleportTo(spawn) {
+    if (!spawn) return;
+    car.position.set(spawn.x, spawn.y + 0.04, spawn.z);
+    car.rotation.set(spawn.pitch || 0, spawn.yaw || 0, 0);
+    vx = 0;
+    vz = 0;
+    vy = 0;
+    wasAirborne = false;
+    yawRate = 0;
+    vibY = 0;
+    prevVFwd = 0;
+    state.crashShake = 0;
+    joltPitch = 0;
+    joltRoll = 0;
+    joltY = 0;
+    chassis.position.set(0, tuning.rideHeight, 0);
+    chassis.rotation.set(0, 0, 0);
+  }
 
   function resolveObstacleCollisions(fx, fz, rx, rz, groundY, dt) {
     let inSoftFoliage = false;
@@ -681,6 +704,11 @@ export function createCar(scene, world) {
   }
 
   function update(dt, controls) {
+    const admin = typeof window !== 'undefined' && window.adminState?.isUnlocked ? window.adminState : null;
+    const speedMult = admin ? THREE.MathUtils.clamp(Number(admin.speedMultiplier) || 1, 1, 5) : 1;
+    const noclip = Boolean(admin?.noclip);
+    const lowGrav = Boolean(admin?.lowGravity);
+
     const centerSurf = getSurfaceInfo(car.position.x, car.position.z);
     const { throttle, brakeInput, handbrake } = controls.getInputs();
     const transMode = controls.getTransmissionMode ? controls.getTransmissionMode() : 'manual';
@@ -710,7 +738,7 @@ export function createCar(scene, world) {
     const dR = (hRight0 - hL0) / 2.0;
     const ny = 1 / Math.sqrt(1 + dF * dF + dR * dR);
     const slopeDeg = THREE.MathUtils.radToDeg(Math.atan(Math.hypot(dF, dR)));
-    const isTooSteep = slopeDeg > MAX_CLIMB_DEG;
+    const isTooSteep = !noclip && slopeDeg > MAX_CLIMB_DEG;
     const steepSlip = isTooSteep ? THREE.MathUtils.clamp((slopeDeg - MAX_CLIMB_DEG) / 7, 0.25, 1.0) : 0;
 
     const isDrifting =
@@ -758,7 +786,7 @@ export function createCar(scene, world) {
           gear = -1;
           shiftCooldown = 0.25;
         } else {
-          const curMaxSpeed = GEARS[gear].maxSpeed * tuning.gearRatio;
+          const curMaxSpeed = GEARS[gear].maxSpeed * tuning.gearRatio * speedMult;
           const curWheelRpm = (Math.max(0, vFwd) / curMaxSpeed) * 8000;
           const accelRate = (vFwd - prevVFwd) / Math.max(dt, 0.001);
 
@@ -777,8 +805,7 @@ export function createCar(scene, world) {
           } else if (
             gear > 1 &&
             shiftCooldown <= 0 &&
-            curWheelRpm < 3000 &&
-            rpm < 3050
+            (curWheelRpm < 2600 || (curWheelRpm < 3000 && rpm < 3050))
           ) {
             gear -= 1;
             shiftCooldown = brakeInput > 0 ? 0.14 : 0.24;
@@ -787,21 +814,22 @@ export function createCar(scene, world) {
       }
     }
 
-    // Hộp số sàn/tự động kết hợp thông số độ Garage (Công suất động cơ & Tỷ số truyền)
+    // Hộp số sàn/tự động kết hợp thông số độ Garage & Admin Speed Multiplier
     const gInfo = GEARS[gear];
-    const effMaxSpeed = gear === 0 ? 0 : gInfo.maxSpeed * tuning.gearRatio;
-    const effAccel = (gInfo.accel / tuning.gearRatio) * tuning.enginePower;
+    const effMaxSpeed = gear === 0 ? 0 : gInfo.maxSpeed * tuning.gearRatio * speedMult;
+    const effAccel = (gInfo.accel / tuning.gearRatio) * tuning.enginePower * speedMult;
 
     let rawMechanicalRpm = 1000;
     if (gear >= 1) {
       const wheelRpm = (Math.max(0, vFwd) / effMaxSpeed) * 8000;
-      const launchMaxV = gear === 1 ? 5.0 : 7.0;
-      const slipPeak = gear === 1 ? 1800 : 1100 - (gear - 2) * 100;
-      const clutchSlip =
+      const launchMaxV = gear === 1 ? 6.0 : Math.min(effMaxSpeed * 0.42, 6.5 + gear * 1.8);
+      const slipPeak = gear === 1 ? 2200 : 1850 + Math.min(gear - 2, 4) * 120;
+      const slipFactor =
         vFwd < launchMaxV && throttle > 0
-          ? (1 - Math.max(0, vFwd) / launchMaxV) * slipPeak * throttle
+          ? 1 - THREE.MathUtils.clamp(Math.max(0, vFwd) / launchMaxV, 0, 1)
           : 0;
-      rawMechanicalRpm = THREE.MathUtils.clamp(Math.max(1000, wheelRpm + clutchSlip), 1000, 8000);
+      const clutchSlipRpm = 1000 + slipFactor * slipPeak * throttle;
+      rawMechanicalRpm = THREE.MathUtils.clamp(Math.max(1000, wheelRpm, clutchSlipRpm), 1000, 8000);
     } else if (gear === -1) {
       rawMechanicalRpm = THREE.MathUtils.clamp(Math.max(1000, (Math.max(0, -vFwd) / effMaxSpeed) * 8000), 1000, 8000);
     } else {
@@ -816,7 +844,19 @@ export function createCar(scene, world) {
       if (throttle > 0 && vFwd < effMaxSpeed) {
         const torqueEff = getEngineTorqueFactor(rpm, gear, vFwd);
         const capFade = THREE.MathUtils.clamp((effMaxSpeed - vFwd) / 1.5, 0, 1);
-        vFwd += effAccel * torqueEff * capFade * slopeClimbTraction * throttle * dt;
+        let driveAccel = effAccel * torqueEff;
+
+        // Bù trượt ly hợp (Clutch Slip / Launch Assist) khi đề-pa từ số 3 trở lên ở tốc độ thấp
+        if (gear >= 3 && vFwd < 12.0) {
+          const launchBlend = Math.pow(
+            1 - THREE.MathUtils.clamp(Math.max(0, vFwd) / 12.0, 0, 1),
+            1.35
+          );
+          const minCrawlAccel = (14.0 - (gear - 3) * 1.1) * tuning.enginePower;
+          driveAccel = Math.max(driveAccel, THREE.MathUtils.lerp(driveAccel, minCrawlAccel, launchBlend));
+        }
+
+        vFwd += driveAccel * capFade * slopeClimbTraction * throttle * dt;
       }
 
       if (vFwd > effMaxSpeed) {
@@ -855,16 +895,23 @@ export function createCar(scene, world) {
       vFwd -= Math.sign(vFwd) * Math.min(Math.abs(vFwd), 10 * brakeGrip * dt);
     }
 
-    const gFwd = -GRAVITY_SLOPE * dF * ny;
+    const slopeGravity = lowGrav ? GRAVITY_SLOPE * 0.25 : GRAVITY_SLOPE;
+    const gFwd = wasAirborne ? 0 : -slopeGravity * dF * ny;
     vFwd += gFwd * dt;
 
     const offroadDrag = 1.2 + 4.2 * Math.min(1, Math.abs(vFwd) / 8);
-    const baseRolling = centerSurf.surface === 'Ngoài đường' ? (isTooSteep ? 1.2 : offroadDrag) : 0.7;
-    const rollingDrag = baseRolling + 0.0035 * vFwd * Math.abs(vFwd);
+    const baseRolling = wasAirborne
+      ? 0.08
+      : centerSurf.surface === 'Ngoài đường'
+        ? isTooSteep
+          ? 1.2
+          : offroadDrag
+        : 0.7;
+    const rollingDrag = baseRolling + (0.0014 * vFwd * Math.abs(vFwd)) / speedMult;
     vFwd -= Math.sign(vFwd) * Math.min(Math.abs(vFwd), rollingDrag * dt);
 
-    if (isTooSteep || slopeDeg > 18 || Math.abs(vFwd) > 0.5 || handbrake) {
-      vLat += -GRAVITY_SLOPE * dR * ny * dt;
+    if (!wasAirborne && (isTooSteep || slopeDeg > 18 || Math.abs(vFwd) > 0.5 || handbrake)) {
+      vLat += -slopeGravity * dR * ny * dt;
     }
 
     // Độ bám ngang phụ thuộc bề mặt, Tire Grip độ & Cánh gió sau (Downforce) ở tốc độ cao
@@ -874,6 +921,7 @@ export function createCar(scene, world) {
     }
     if (handbrake) latGrip = 1.65 * Math.min(1.0, tuning.tireGrip);
     if (isTooSteep) latGrip *= 1 - steepSlip * 0.78;
+    if (wasAirborne) latGrip = 0.25;
     vLat *= Math.exp(-latGrip * dt);
 
     vx = fx * vFwd + rx * vLat;
@@ -882,8 +930,8 @@ export function createCar(scene, world) {
     car.position.x += vx * cosPitch * dt;
     car.position.z += vz * cosPitch * dt;
 
-    // Va chạm cứng thân cây/đá, húc đổ biển báo & xuyên tán lá/bụi rậm
-    const inFoliage = resolveObstacleCollisions(fx, fz, rx, rz, centerSurf.y, dt);
+    // Va chạm cứng thân cây/đá, húc đổ biển báo & xuyên tán lá/bụi rậm (bỏ qua khi bật Noclip)
+    const inFoliage = noclip ? false : resolveObstacleCollisions(fx, fz, rx, rz, centerSurf.y, dt);
     if (updateKnockableProps) updateKnockableProps(dt);
 
     vFwd = vx * fx + vz * fz;
@@ -899,9 +947,47 @@ export function createCar(scene, world) {
     const targetPitch = -Math.atan2(hF - hR, 2.6);
     const targetRoll = Math.atan2(hLeft - hRight, 2.0);
 
-    car.position.y += (targetY - car.position.y) * Math.min(1, dt * 24);
-    car.rotation.x += (targetPitch - car.rotation.x) * Math.min(1, dt * 16);
-    car.rotation.z += (targetRoll - car.rotation.z) * Math.min(1, dt * 16);
+    const gravityY = lowGrav ? 5.2 : 22.0;
+    const slopeVy = vFwd * Math.sin(-targetPitch);
+
+    if (lowGrav) {
+      if (!wasAirborne) {
+        vy = Math.max(vy, slopeVy);
+      }
+      vy -= gravityY * dt;
+      car.position.y += vy * dt;
+
+      if (car.position.y <= targetY + 0.02) {
+        if (wasAirborne && vy < -3.0) {
+          joltY = Math.max(-0.18, vy * 0.015);
+        }
+        car.position.y = targetY;
+        vy = Math.max(0, slopeVy);
+        wasAirborne = false;
+      } else {
+        wasAirborne = true;
+      }
+    } else if (wasAirborne) {
+      vy -= gravityY * dt;
+      car.position.y += vy * dt;
+      if (car.position.y <= targetY + 0.02) {
+        car.position.y = targetY;
+        vy = 0;
+        wasAirborne = false;
+      }
+    } else {
+      car.position.y += (targetY - car.position.y) * Math.min(1, dt * 24);
+      vy = 0;
+    }
+
+    if (wasAirborne) {
+      const airPitch = THREE.MathUtils.clamp(-vy * 0.035, -0.32, 0.32);
+      car.rotation.x += (airPitch - car.rotation.x) * Math.min(1, dt * 4);
+      car.rotation.z += (0 - car.rotation.z) * Math.min(1, dt * 4);
+    } else {
+      car.rotation.x += (targetPitch - car.rotation.x) * Math.min(1, dt * 16);
+      car.rotation.z += (targetRoll - car.rotation.z) * Math.min(1, dt * 16);
+    }
 
     // Nhún nảy hệ thống treo (ảnh hưởng bởi độ cứng phuộc & độ cao gầm)
     const speedRatio = Math.min(1, Math.hypot(vx, vz) / 35);
@@ -938,7 +1024,7 @@ export function createCar(scene, world) {
       Math.abs(vLat) > 2.0 ||
       (handbrake && Math.abs(vFwd) > 4.0) ||
       (isTooSteep && Math.hypot(vx, vz) > 1.5);
-    if (driftingNow || (Math.abs(vFwd) > 10 && centerSurf.rough > 0.25) || (inFoliage && Math.hypot(vx, vz) > 3)) {
+    if (!wasAirborne && (driftingNow || (Math.abs(vFwd) > 10 && centerSurf.rough > 0.25) || (inFoliage && Math.hypot(vx, vz) > 3))) {
       const rlx = car.position.x - fx * 1.3 - rx * 1.05;
       const rlz = car.position.z - fz * 1.3 - rz * 1.05;
       const rrx = car.position.x - fx * 1.3 + rx * 1.05;
@@ -975,7 +1061,9 @@ export function createCar(scene, world) {
 
     let surfaceText = centerSurf.surface;
     let surfaceWarn = false;
-    if (isTooSteep) {
+    if (wasAirborne) {
+      surfaceText = 'Đang bay trên không';
+    } else if (isTooSteep) {
       surfaceText = `Dốc ${Math.round(slopeDeg)}° (Trượt!)`;
       surfaceWarn = true;
     } else if (inFoliage) {
@@ -1001,6 +1089,7 @@ export function createCar(scene, world) {
     applyTuning,
     getTuning: () => ({ ...tuning }),
     resetCar,
+    teleportTo,
     shiftUp: () => {
       gear = Math.min(6, gear + 1);
     },
