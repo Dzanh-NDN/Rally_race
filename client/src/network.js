@@ -3,8 +3,9 @@ import { io } from 'socket.io-client';
 import { buildCarMesh } from './car.js';
 import { createNameplate } from './ui/nameplate.js';
 
-const DEFAULT_SERVER_URL =
-  import.meta.env.VITE_SERVER_URL || `http://${window.location.hostname || 'localhost'}:3000`;
+const DEFAULT_SERVER_URL = (
+  import.meta.env.VITE_SERVER_URL || 'http://localhost:3000'
+).replace(/\/+$/, '');
 
 function applyRemoteCarConfig(meshParts, carConfig = {}) {
   if (!meshParts) return;
@@ -60,6 +61,7 @@ export function createNetwork({
   let currentHostId = null;
   let roomPlayersData = {};
   let lastSendTime = 0;
+  let pendingJoinHandler = null;
   const SEND_INTERVAL_MS = 33;
 
   const remotePlayers = new Map();
@@ -91,7 +93,6 @@ export function createNetwork({
   function removeRemotePlayer(id) {
     const entry = remotePlayers.get(id);
     if (!entry) return;
-
     if (entry.nameplate?.userData?.dispose) {
       entry.nameplate.userData.dispose();
     }
@@ -177,17 +178,14 @@ export function createNetwork({
 
   function snapRemotePlayersToGrid(slots = {}) {
     if (!world?.getGridSpawn) return;
-
     Object.entries(slots).forEach(([playerId, slotIndex]) => {
       const entry = remotePlayers.get(playerId);
       if (!entry) return;
-
       const spawn = world.getGridSpawn(slotIndex);
       entry.targetPos.set(spawn.x, spawn.y, spawn.z);
       tempEuler.set(spawn.pitch, spawn.yaw, 0);
       entry.targetQuat.setFromEuler(tempEuler);
       entry.speed = 0;
-
       entry.mesh.position.copy(entry.targetPos);
       entry.mesh.quaternion.copy(entry.targetQuat);
     });
@@ -196,7 +194,6 @@ export function createNetwork({
   function setupSocketListeners(s) {
     s.on('room_joined', (payload) => {
       clearAllRemotePlayers();
-
       myPlayerId = payload.playerId || s.id;
       currentRoomId = payload.roomId;
       currentMode = payload.mode || 'FREE_ROAM';
@@ -238,8 +235,8 @@ export function createNetwork({
 
       if (payload?.hostId) currentHostId = payload.hostId;
       if (payload?.status) currentStatus = payload.status;
-
       roomPlayersData[player.id] = player;
+
       spawnRemotePlayer(player);
       emitRoomUpdated();
       notifyCount();
@@ -286,7 +283,6 @@ export function createNetwork({
       const slots = payload?.slots || {};
       const countdownSec = payload?.countdownSec ?? 3;
       snapRemotePlayersToGrid(slots);
-
       if (typeof onRaceStarting === 'function') {
         onRaceStarting({
           roomId: currentRoomId,
@@ -314,19 +310,27 @@ export function createNetwork({
     if (!socket) {
       socket = io(serverUrl, {
         transports: ['websocket', 'polling'],
+        tryAllTransports: true,
         autoConnect: false
       });
       setupSocketListeners(socket);
     }
 
     const emitJoin = () => {
+      pendingJoinHandler = null;
       socket.emit('join_room', { action, name, roomId, mode, carConfig });
     };
+
+    if (pendingJoinHandler) {
+      socket.off('connect', pendingJoinHandler);
+      pendingJoinHandler = null;
+    }
 
     if (socket.connected) {
       emitJoin();
     } else {
-      socket.once('connect', emitJoin);
+      pendingJoinHandler = emitJoin;
+      socket.once('connect', pendingJoinHandler);
       socket.connect();
     }
   }
@@ -365,8 +369,8 @@ export function createNetwork({
   // Nội suy mượt vị trí (lerp) & góc xoay (slerp) xe đối thủ
   function update(dt) {
     if (!dt || remotePlayers.size === 0) return;
-    const alpha = 1 - Math.exp(-dt * 15);
 
+    const alpha = 1 - Math.exp(-dt * 15);
     for (const entry of remotePlayers.values()) {
       entry.mesh.position.lerp(entry.targetPos, alpha);
       entry.mesh.quaternion.slerp(entry.targetQuat, alpha);

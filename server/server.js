@@ -6,16 +6,28 @@ import { Server } from 'socket.io';
 const PORT = process.env.PORT || 3000;
 const MAX_PLAYERS_PER_ROOM = 5;
 
+const rawClientUrl = process.env.CLIENT_URL?.trim();
+const allowedOrigin = rawClientUrl
+  ? rawClientUrl.includes(',')
+    ? rawClientUrl
+        .split(',')
+        .map((url) => url.trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    : rawClientUrl.replace(/\/+$/, '')
+  : '*';
+
+const corsOptions = {
+  origin: allowedOrigin,
+  methods: ['GET', 'POST']
+};
+
 const app = express();
-app.use(cors());
+app.use(cors(corsOptions));
 app.use(express.json());
 
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: {
-    origin: '*',
-    methods: ['GET', 'POST']
-  }
+  cors: corsOptions
 });
 
 // Map<roomId, { id, mode, status, hostId, players: Map<socketId, playerData> }>
@@ -27,7 +39,6 @@ function sanitizeName(rawName) {
     .replace(/\s+/g, ' ')
     .slice(0, 15)
     .trim();
-
   if (cleaned.length > 0) return cleaned;
   return `Racer_${Math.floor(1000 + Math.random() * 9000)}`;
 }
@@ -69,7 +80,6 @@ function leaveCurrentRoom(socket) {
   const room = rooms.get(roomId);
   if (room) {
     room.players.delete(socket.id);
-
     if (room.players.size === 0) {
       rooms.delete(roomId);
       console.log(`[Server] Phòng ${roomId} trống, đã xóa khỏi RAM.`);
@@ -79,7 +89,6 @@ function leaveCurrentRoom(socket) {
         const nextHost = room.players.keys().next().value;
         room.hostId = nextHost;
       }
-
       socket.to(roomId).emit('player_left', {
         playerId: socket.id,
         hostId: room.hostId,
@@ -103,7 +112,6 @@ app.get('/', (_req, res) => {
     };
     totalPlayers += room.players.size;
   }
-
   res.json({
     status: 'ok',
     game: 'Rally Low Poly Multiplayer Server',
@@ -127,18 +135,15 @@ io.on('connection', (socket) => {
 
     if (action === 'create') {
       const mode = payload.mode === 'RACE' ? 'RACE' : 'FREE_ROAM';
-
       if (targetRoomId && rooms.has(targetRoomId)) {
         socket.emit('join_error', {
           message: `Mã phòng "${targetRoomId}" đã tồn tại. Vui lòng chọn mã khác hoặc để trống để tự tạo.`
         });
         return;
       }
-
       if (!targetRoomId) {
         targetRoomId = generateRoomCode();
       }
-
       room = {
         id: targetRoomId,
         mode,
@@ -157,14 +162,12 @@ io.on('connection', (socket) => {
           });
           return;
         }
-
         if (room.mode === 'RACE' && room.status === 'RACING') {
           socket.emit('join_error', {
             message: `Phòng đua "${targetRoomId}" đã xuất phát và bị khóa.`
           });
           return;
         }
-
         if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
           socket.emit('join_error', {
             message: `Phòng "${targetRoomId}" đã đầy (${MAX_PLAYERS_PER_ROOM}/${MAX_PLAYERS_PER_ROOM} người).`
@@ -235,7 +238,6 @@ io.on('connection', (socket) => {
   socket.on('start_race', () => {
     const roomId = socket.data.roomId;
     if (!roomId) return;
-
     const room = rooms.get(roomId);
     if (!room) return;
     if (room.mode !== 'RACE' || room.status !== 'WAITING') return;
@@ -252,7 +254,6 @@ io.on('connection', (socket) => {
     }
 
     console.log(`[Server] Phòng ${roomId} bắt đầu đua (${idx} xe). Slots:`, slots);
-
     io.to(roomId).emit('race_starting', {
       roomId,
       slots,
@@ -267,7 +268,6 @@ io.on('connection', (socket) => {
   socket.on('player_move', (data) => {
     const roomId = socket.data.roomId;
     if (!roomId || !data) return;
-
     const room = rooms.get(roomId);
     const player = room?.players.get(socket.id);
     if (!player) return;
@@ -299,13 +299,11 @@ io.on('connection', (socket) => {
   socket.on('update_car', (carConfig) => {
     const roomId = socket.data.roomId;
     if (!roomId || !carConfig || typeof carConfig !== 'object') return;
-
     const room = rooms.get(roomId);
     const player = room?.players.get(socket.id);
     if (!player) return;
 
     player.carConfig = { ...player.carConfig, ...carConfig };
-
     socket.to(roomId).emit('player_car_updated', {
       id: socket.id,
       carConfig: player.carConfig
@@ -318,6 +316,6 @@ io.on('connection', (socket) => {
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`Rally Multiplayer Server đang chạy tại http://localhost:${PORT}`);
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Rally Multiplayer Server đang chạy tại port ${PORT}`);
 });
