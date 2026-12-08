@@ -6,6 +6,7 @@ import { createControls } from './controls.js';
 import { createGarage } from './garage.js';
 import { createNetwork } from './network.js';
 import { createLoginUI } from './ui/loginUI.js';
+import { createAudio } from './audio.js';
 
 // ---------- Đọc cấu hình độ xe từ localStorage / carCtrl ----------
 function getSavedCarConfig(carCtrl) {
@@ -49,14 +50,73 @@ sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 220 });
 scene.add(sun, sun.target);
 
-// ---------- Khởi tạo Thế giới & Xe ----------
+// ---------- Khởi tạo Thế giới, Xe & Âm thanh Web Audio ----------
 const world = createWorld(scene);
 const carCtrl = createCar(scene, world);
+const audio = createAudio();
 const clock = new THREE.Clock();
+
+function unlockAudioOnce() {
+  audio.unlock();
+}
+window.addEventListener('pointerdown', unlockAudioOnce, { once: true });
+window.addEventListener('keydown', unlockAudioOnce, { once: true });
+
+// ---------- Điều khiển Âm thanh trong Bảng Cài Đặt ----------
+const audioMuteBtn = document.getElementById('audio-mute-btn');
+const volumeSlider = document.getElementById('volume-slider');
+const volumeValEl = document.getElementById('volume-val');
+
+function syncAudioUI() {
+  const { volume, muted } = audio.getSettings();
+  const pct = Math.round(volume * 100);
+  if (volumeSlider) volumeSlider.value = String(pct);
+  if (volumeValEl) volumeValEl.textContent = muted ? 'Tắt' : `${pct}%`;
+  if (audioMuteBtn) {
+    audioMuteBtn.classList.toggle('muted', muted || pct === 0);
+    audioMuteBtn.textContent = muted || pct === 0 ? '🔇 Đã tắt' : '🔊 Bật tiếng';
+  }
+}
+
+if (audioMuteBtn) {
+  audioMuteBtn.addEventListener('click', () => {
+    audio.unlock();
+    audio.toggleMute();
+    syncAudioUI();
+  });
+}
+
+if (volumeSlider) {
+  volumeSlider.addEventListener('input', (e) => {
+    audio.unlock();
+    const pct = Number(e.target.value) || 0;
+    audio.setVolume(pct / 100);
+    if (pct > 0 && audio.getSettings().muted) {
+      audio.setMuted(false);
+    }
+    syncAudioUI();
+  });
+}
+
+syncAudioUI();
 
 const roomBadgeEl = document.getElementById('room-badge');
 const toastContainerEl = document.getElementById('toast-container');
 const leaveRoomBtn = document.getElementById('leave-room-btn');
+const countdownOverlayEl = document.getElementById('countdown-overlay');
+const countdownTextEl = document.getElementById('countdown-text');
+
+// Phát tiếng bíp đồng bộ mỗi nhịp 3 - 2 - 1 - XUẤT PHÁT!
+if (countdownTextEl && countdownOverlayEl) {
+  const countdownObserver = new MutationObserver(() => {
+    if (!countdownOverlayEl.classList.contains('open')) return;
+    const text = countdownTextEl.textContent.trim();
+    if (!text) return;
+    const isGo = countdownTextEl.classList.contains('go');
+    audio.playCountdownBeep(isGo);
+  });
+  countdownObserver.observe(countdownTextEl, { childList: true });
+}
 
 const TOAST_DURATION_MS = 3500;
 const TOAST_FADE_MS = 350;
@@ -101,6 +161,23 @@ function updateRoomBadge(roomId, mode, playerCount) {
   roomBadgeEl.classList.add('visible');
 }
 
+// Theo dõi quãng đường vòng đua ở chế độ RACE để phát chuông về đích
+const raceLapState = {
+  active: false,
+  finished: false,
+  prevU: 0,
+  totalProgress: 0,
+  targetProgress: 1
+};
+
+function resetRaceLapState() {
+  raceLapState.active = false;
+  raceLapState.finished = false;
+  raceLapState.prevU = 0;
+  raceLapState.totalProgress = 0;
+  raceLapState.targetProgress = 1;
+}
+
 function placeCarAtGridSlot(slotIndex) {
   const spawn = world.getGridSpawn(slotIndex);
   carCtrl.resetCar(spawn.u);
@@ -108,6 +185,13 @@ function placeCarAtGridSlot(slotIndex) {
   carCtrl.car.rotation.set(spawn.pitch, spawn.yaw, 0);
   controls?.resetSteer();
   controls?.updateCamera(true, 0, carCtrl.state);
+
+  const offsetToStart = (3.6 + Math.min(4, Math.max(0, Math.floor(slotIndex))) * 3.8) / world.curveLength;
+  raceLapState.active = true;
+  raceLapState.finished = false;
+  raceLapState.prevU = spawn.u;
+  raceLapState.totalProgress = 0;
+  raceLapState.targetProgress = 1 + offsetToStart;
 }
 
 // ---------- Khởi tạo Mạng Multiplayer & Giao diện Login/Lobby ----------
@@ -120,15 +204,14 @@ const network = createNetwork({
   world,
   onRoomJoined: ({ roomId, mode, status, hostId, myId, playerName, players, playerCount }) => {
     clearToasts();
+    resetRaceLapState();
     updateRoomBadge(roomId, mode, playerCount);
     showToast(`${playerName} đã vào phòng`, 'join');
 
     if (mode === 'RACE' && status === 'WAITING') {
-      // Vào màn hình Phòng chờ Lobby và giữ khóa xe
       carCtrl.resetCar(0);
       loginUI.showLobby({ roomId, hostId, myId, players });
     } else {
-      // Chế độ CHẠY TỰ DO: vào thẳng đường đèo & mở khóa xe
       carCtrl.resetCar(0);
       loginUI.hide();
       clock.getDelta();
@@ -153,7 +236,6 @@ const network = createNetwork({
     loginUI.hideLobby();
     placeCarAtGridSlot(mySlot);
 
-    // Gửi ngay vị trí Grid Start lên Server để các xe thấy nhau trước vạch xuất phát
     const car = carCtrl.car;
     network.sendPlayerState({
       x: car.position.x,
@@ -167,13 +249,16 @@ const network = createNetwork({
       speed: 0
     });
 
+    if (countdownTextEl) countdownTextEl.textContent = '';
     loginUI.startCountdown(countdownSec, () => {
       clock.getDelta();
     });
   },
   onJoinError: (message) => {
     updateRoomBadge('', '', 0);
+    resetRaceLapState();
     clearToasts();
+    audio.stopDrivingSounds();
     loginUI.show(message);
   },
   onRoomCountChange: ({ roomId, mode, playerCount }) => {
@@ -206,6 +291,8 @@ function resetInGameState() {
   garage?.close();
   controls?.exitToMenu();
   carCtrl.resetCar(0);
+  resetRaceLapState();
+  audio.stopDrivingSounds();
   updateRoomBadge('', '', 0);
   updateHUD({
     speedKmh: 0,
@@ -230,11 +317,13 @@ function performLeaveRoom(showMenuAfter = true) {
 // Đăng ký loginUI trước createControls để chặn phím lái xe khi Login/Lobby/Countdown mở
 loginUI = createLoginUI({
   onSubmit: ({ action, name, roomId, mode }) => {
+    audio.unlock();
     const carConfig = getSavedCarConfig(carCtrl);
     loginUI.setLoading(true);
     network.connectAndJoin({ action, name, roomId, mode, carConfig });
   },
   onStartRace: () => {
+    audio.unlock();
     network.startRace();
   },
   onLeaveRoom: () => {
@@ -246,6 +335,7 @@ if (leaveRoomBtn) {
   leaveRoomBtn.addEventListener('mousedown', (e) => e.stopPropagation());
   leaveRoomBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    audio.unlock();
     performLeaveRoom(true);
   });
 }
@@ -281,6 +371,7 @@ garage = createGarage({
     clock.getDelta();
     if (opened) {
       orbitAngle = carCtrl.car.rotation.y + 0.75;
+      audio.stopDrivingSounds();
     } else {
       controls.updateCamera(true, 0, carCtrl.state);
       if (network.isConnected()) {
@@ -314,10 +405,10 @@ function loop() {
   const dt = Math.min(rawDt, 0.05);
 
   if (loginUI.isOpen() || loginUI.isLobbyOpen()) {
-    // Đang ở màn Login hoặc Phòng chờ Lobby: xoay camera ngắm xe
     updateOrbitCamera(dt, 0.25);
+    audio.stopDrivingSounds();
   } else if (loginUI.isControlLocked()) {
-    // Đang đếm ngược 3 - 2 - 1 ở Grid Start: khóa vật lý xe, giữ camera sau đuôi xe
+    // Đang đếm ngược 3 - 2 - 1 ở Grid Start: tiếng nổ máy chờ (idle)
     controls.updateCamera(false, dt, carCtrl.state);
     sun.position.set(
       carCtrl.car.position.x + 40,
@@ -325,10 +416,17 @@ function loop() {
       carCtrl.car.position.z + 25
     );
     sun.target.position.copy(carCtrl.car.position);
-  } else if (garage.isOpen()) {
-    updateOrbitCamera(dt, 0.48);
-  } else if (!controls.isPaused()) {
+    audio.updateEngine({ rpm: 1000, speedKmh: 0, throttle: 0, active: true });
+    audio.updateScreech({ active: false });
+  } else if (garage.isOpen() || controls.isPaused()) {
+    if (garage.isOpen()) {
+      updateOrbitCamera(dt, 0.48);
+    }
+    audio.stopDrivingSounds();
+  } else {
     const hud = carCtrl.update(dt, controls);
+    const inputs = controls.getInputs();
+
     controls.updateCamera(false, dt, carCtrl.state);
     sun.position.set(
       carCtrl.car.position.x + 40,
@@ -338,6 +436,36 @@ function loop() {
     sun.target.position.copy(carCtrl.car.position);
 
     updateHUD(hud);
+
+    // Cập nhật âm thanh Động cơ & Rít lốp
+    audio.updateEngine({
+      rpm: hud.rpmInt,
+      speedKmh: hud.speedKmh,
+      throttle: inputs.throttle,
+      active: true
+    });
+    audio.updateScreech({
+      speedKmh: hud.speedKmh,
+      isDrifting: hud.surfaceText === 'Trượt (Drift)',
+      isBraking: inputs.brakeInput > 0 || inputs.handbrake,
+      steerNorm: hud.steerNorm,
+      surfaceText: hud.surfaceText,
+      active: true
+    });
+
+    // Kiểm tra qua vạch đích ở chế độ RACE
+    if (raceLapState.active && !raceLapState.finished) {
+      const roadInfo = world.getClosestRoadInfo(carCtrl.car.position.x, carCtrl.car.position.z);
+      const step = ((roadInfo.u - raceLapState.prevU + 1.5) % 1) - 0.5;
+      raceLapState.totalProgress += step;
+      raceLapState.prevU = roadInfo.u;
+
+      if (raceLapState.totalProgress >= raceLapState.targetProgress) {
+        raceLapState.finished = true;
+        audio.playFinishBell();
+        showToast('🏁 Bạn đã hoàn thành vòng đua!', 'host');
+      }
+    }
 
     if (network.isConnected()) {
       const car = carCtrl.car;
