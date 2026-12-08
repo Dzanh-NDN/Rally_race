@@ -263,6 +263,41 @@ const network = createNetwork({
   },
   onRoomCountChange: ({ roomId, mode, playerCount }) => {
     updateRoomBadge(roomId, mode, playerCount);
+  },
+  onTeleportFinish: () => {
+    if (!window.adminState?.isUnlocked) return;
+    const finishSpawn = world.getFinishLineSpawn(10);
+    carCtrl.teleportTo(finishSpawn);
+    controls?.resetSteer();
+    controls?.updateCamera(true, 0, carCtrl.state);
+
+    if (raceLapState.active && !raceLapState.finished) {
+      raceLapState.prevU = finishSpawn.u;
+      raceLapState.totalProgress = Math.max(
+        0,
+        raceLapState.targetProgress - 10 / world.curveLength
+      );
+    }
+
+    if (network.isConnected()) {
+      const car = carCtrl.car;
+      const netState = carCtrl.getNetworkState();
+      network.sendPlayerState(
+        {
+          x: car.position.x,
+          y: car.position.y,
+          z: car.position.z,
+          qx: car.quaternion.x,
+          qy: car.quaternion.y,
+          qz: car.quaternion.z,
+          qw: car.quaternion.w,
+          gear: netState.gear,
+          speed: netState.speed
+        },
+        true
+      );
+    }
+    showToast('🏁 Đã dịch chuyển tới trước vạch đích!', 'host');
   }
 });
 

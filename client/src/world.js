@@ -222,6 +222,23 @@ export function createWorld(scene) {
     };
   }
 
+  function getFinishLineSpawn(distBefore = 10) {
+    const sDist = (((START_DIST - distBefore) % curveLength) + curveLength) % curveLength;
+    const u = sDist / curveLength;
+    const cp = curve.getPointAt(u);
+    const ct = curve.getTangentAt(u);
+    const surf = getSurfaceInfo(cp.x, cp.z);
+
+    return {
+      u,
+      x: cp.x,
+      y: surf.y,
+      z: cp.z,
+      yaw: Math.atan2(ct.x, ct.z),
+      pitch: -Math.asin(THREE.MathUtils.clamp(ct.y, -0.9, 0.9))
+    };
+  }
+
   // Địa hình núi Low Poly
   {
     const SIZE = 800;
@@ -593,6 +610,7 @@ export function createWorld(scene) {
     getClosestRoadInfo,
     getTerrainHeight,
     getSurfaceInfo,
-    getGridSpawn
+    getGridSpawn,
+    getFinishLineSpawn
   };
 }

@@ -53,6 +53,11 @@ export function createLoginUI({ onSubmit, onStartRace, onLeaveRoom }) {
   const countdownOverlayEl = document.getElementById('countdown-overlay');
   const countdownTextEl = document.getElementById('countdown-text');
 
+  // Outer menu Settings elements
+  const loginSettingsBtn = document.getElementById('login-settings-btn');
+  const settingsOverlayEl = document.getElementById('settings-overlay');
+  const settingsResumeBtn = document.getElementById('resume-btn');
+
   let loginOpen = true;
   let lobbyOpen = false;
   let countdownActive = false;
@@ -120,9 +125,20 @@ export function createLoginUI({ onSubmit, onStartRace, onLeaveRoom }) {
     }
   }
 
+  function openMenuSettings() {
+    if (!loginOpen || !settingsOverlayEl) return;
+    settingsOverlayEl.classList.add('open');
+  }
+
+  function closeMenuSettings() {
+    if (!settingsOverlayEl) return;
+    settingsOverlayEl.classList.remove('open');
+  }
+
   function showLogin(errorMessage = '') {
     hideLobby();
     stopCountdown();
+    closeMenuSettings();
     loginOpen = true;
     document.body.classList.add('login-open');
     overlayEl.classList.add('open');
@@ -135,6 +151,7 @@ export function createLoginUI({ onSubmit, onStartRace, onLeaveRoom }) {
   }
 
   function hideLogin() {
+    closeMenuSettings();
     loginOpen = false;
     document.body.classList.remove('login-open');
     overlayEl.classList.remove('open');
@@ -304,6 +321,16 @@ export function createLoginUI({ onSubmit, onStartRace, onLeaveRoom }) {
   // Khóa các phím điều khiển xe khi đang Login, Lobby hoặc Countdown 3-2-1
   function blockGameKeys(e) {
     if (!isControlLocked()) return;
+    if (
+      loginOpen &&
+      e.type === 'keydown' &&
+      e.code === 'Escape' &&
+      !e.repeat &&
+      settingsOverlayEl?.classList.contains('open')
+    ) {
+      e.preventDefault();
+      closeMenuSettings();
+    }
     e.stopPropagation();
     if (typeof e.stopImmediatePropagation === 'function') {
       e.stopImmediatePropagation();
@@ -312,6 +339,25 @@ export function createLoginUI({ onSubmit, onStartRace, onLeaveRoom }) {
 
   document.addEventListener('keydown', blockGameKeys);
   document.addEventListener('keyup', blockGameKeys);
+
+  loginSettingsBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openMenuSettings();
+  });
+
+  settingsResumeBtn?.addEventListener('click', () => {
+    if (loginOpen) closeMenuSettings();
+  });
+
+  settingsOverlayEl?.addEventListener('mousedown', (e) => {
+    if (loginOpen) e.stopPropagation();
+  });
+
+  settingsOverlayEl?.addEventListener('click', (e) => {
+    if (loginOpen && e.target === settingsOverlayEl) {
+      closeMenuSettings();
+    }
+  });
 
   overlayEl.addEventListener('mousedown', (e) => {
     if (loginOpen) e.stopPropagation();
