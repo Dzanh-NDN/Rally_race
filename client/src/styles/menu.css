@@ -1,4 +1,4 @@
-/* Login & Lobby Overlays (no backdrop-filter over active WebGL canvas) */
+/* Main Menu & Lobby Modal (no backdrop-filter over active WebGL canvas) */
 .menu-overlay {
   position: fixed;
   inset: 0;
@@ -25,6 +25,10 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: #f5efe8;
   animation: panelPopIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.menu-panel.menu-panel-wide {
+  width: 580px;
 }
 
 @keyframes panelPopIn {
@@ -159,6 +163,271 @@
   color: #a1887f;
 }
 
+/* Active Rooms Board */
+.rooms-board {
+  border-radius: 12px;
+  padding: 12px;
+  background: rgba(12, 9, 7, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.rooms-board-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.rooms-board-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #e0d4c8;
+}
+
+.rooms-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 183, 77, 0.2);
+  color: #ffcc80;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.rooms-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 183, 77, 0.35);
+  background: rgba(255, 183, 77, 0.1);
+  color: #ffcc80;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.rooms-refresh-btn:hover:not(:disabled) {
+  background: rgba(255, 183, 77, 0.22);
+  border-color: #ffb74d;
+}
+
+.rooms-refresh-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.spin {
+  animation: spin360 0.6s linear infinite;
+}
+
+@keyframes spin360 {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.rooms-empty {
+  text-align: center;
+  padding: 26px 14px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+}
+
+.rooms-empty p {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: #bcaaa4;
+}
+
+.rooms-empty-create-btn {
+  padding: 8px 14px;
+  border: none;
+  border-radius: 8px;
+  background: rgba(239, 108, 0, 0.9);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: filter 0.15s;
+}
+
+.rooms-empty-create-btn:hover {
+  filter: brightness(1.1);
+}
+
+.rooms-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 245px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.rooms-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.rooms-list::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 999px;
+}
+
+.rooms-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 183, 77, 0.3);
+  border-radius: 999px;
+}
+
+.room-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.room-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 183, 77, 0.32);
+}
+
+.room-card-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.room-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.room-code-badge {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 183, 77, 0.18);
+  border: 1px solid rgba(255, 183, 77, 0.35);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #ffcc80;
+}
+
+.room-host-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-host-name svg {
+  color: #ffb74d;
+  flex-shrink: 0;
+}
+
+.room-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.room-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #d7ccc8;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.room-meta-chip.mode {
+  color: #ffe0b2;
+  background: rgba(239, 108, 0, 0.22);
+}
+
+.room-status-badge {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.room-status-badge.waiting {
+  background: rgba(76, 175, 80, 0.22);
+  color: #a5f3b4;
+}
+
+.room-status-badge.racing {
+  background: rgba(244, 67, 54, 0.22);
+  color: #ffab91;
+}
+
+.room-join-btn {
+  flex-shrink: 0;
+  padding: 9px 14px;
+  border: none;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #f57c00 0%, #e65100 100%);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(230, 81, 0, 0.35);
+  transition: filter 0.15s, transform 0.12s;
+}
+
+.room-join-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.room-join-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.room-join-btn:disabled {
+  background: rgba(255, 255, 255, 0.1);
+  color: #8d7b70;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
 .mode-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -212,7 +481,7 @@
 }
 
 .login-error {
-  margin-bottom: 13px;
+  margin-top: 12px;
   padding: 9px 12px;
   border-radius: 8px;
   background: rgba(211, 47, 47, 0.24);
@@ -252,9 +521,16 @@
 }
 
 .login-footer-actions {
-  margin-top: 12px;
+  margin-top: 14px;
   padding-top: 12px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.login-footer-split {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .login-settings-btn {
@@ -274,10 +550,95 @@
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 
+.login-settings-btn.compact {
+  width: auto;
+  padding: 8px 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .login-settings-btn:hover {
   background: rgba(255, 183, 77, 0.16);
   border-color: #ffb74d;
   color: #fff;
+}
+
+/* Quick Join by Code (Bottom Corner) */
+.quick-join-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 5px 4px 9px;
+  border-radius: 10px;
+  background: rgba(12, 9, 7, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.quick-join-form:focus-within {
+  border-color: rgba(255, 183, 77, 0.65);
+}
+
+.quick-join-icon {
+  color: #ffb74d;
+  flex-shrink: 0;
+}
+
+.quick-join-input {
+  width: 118px;
+  border: none;
+  background: transparent;
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  outline: none;
+  text-transform: uppercase;
+}
+
+.quick-join-input::placeholder {
+  color: #8d7b70;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  text-transform: none;
+}
+
+.quick-join-btn {
+  padding: 6px 10px;
+  border: none;
+  border-radius: 7px;
+  background: rgba(239, 108, 0, 0.92);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 0.15s;
+}
+
+.quick-join-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.quick-join-btn:disabled {
+  background: rgba(255, 255, 255, 0.1);
+  color: #8d7b70;
+  cursor: not-allowed;
+}
+
+@media (max-width: 560px) {
+  .login-footer-split {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .quick-join-form {
+    justify-content: space-between;
+  }
+
+  .quick-join-input {
+    flex: 1;
+    width: auto;
+  }
 }
 
 /* Lobby Panel */

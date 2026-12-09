@@ -11,6 +11,7 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS_PER_ROOM = 5;
+const DEFAULT_MAP_ID = 'mountain_pass';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'rally_admin_2026';
 
 interface ServerPlayerData {
@@ -36,9 +37,20 @@ interface ServerPlayerData {
 interface RoomState {
   id: string;
   mode: 'FREE_ROAM' | 'RACE';
+  mapId: string;
   status: 'FREE_ROAM' | 'WAITING' | 'RACING';
   hostId: string;
   players: Map<string, ServerPlayerData>;
+}
+
+interface LobbyRoomSummary {
+  roomId: string;
+  hostName: string;
+  mode: 'FREE_ROAM' | 'RACE';
+  mapId: string;
+  playerCount: number;
+  maxPlayers: number;
+  status: 'WAITING' | 'RACING';
 }
 
 function sanitizeName(rawName: unknown): string {
@@ -57,6 +69,15 @@ function sanitizeRoomId(rawRoom: unknown): string {
     .toUpperCase()
     .replace(/[^A-Z0-9_-]/g, '')
     .slice(0, 12);
+}
+
+function sanitizeMapId(rawMap: unknown): string {
+  const cleaned = String(rawMap || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 32);
+  return cleaned || DEFAULT_MAP_ID;
 }
 
 const rooms = new Map<string, RoomState>();
@@ -83,16 +104,36 @@ function findJoinableRoom(): RoomState | null {
   return null;
 }
 
-function leaveCurrentRoom(socket: Socket): void {
+function getRoomsList(): LobbyRoomSummary[] {
+  const list: LobbyRoomSummary[] = [];
+  for (const room of rooms.values()) {
+    const hostPlayer = room.players.get(room.hostId);
+    const firstPlayer = room.players.values().next().value as ServerPlayerData | undefined;
+    list.push({
+      roomId: room.id,
+      hostName: hostPlayer?.name || firstPlayer?.name || 'Chủ phòng',
+      mode: room.mode,
+      mapId: room.mapId,
+      playerCount: room.players.size,
+      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      status: room.status === 'RACING' ? 'RACING' : 'WAITING',
+    });
+  }
+  return list;
+}
+
+function broadcastRoomsList(io: Server): void {
+  io.emit('rooms_list', getRoomsList());
+}
+
+function leaveCurrentRoom(socket: Socket, io?: Server): void {
   const roomId = socket.data.roomId as string | null | undefined;
   if (!roomId) return;
-
   const room = rooms.get(roomId);
   if (room) {
     const leavingPlayer = room.players.get(socket.id);
     const playerName = leavingPlayer?.name || 'Racer';
     room.players.delete(socket.id);
-
     if (room.players.size === 0) {
       rooms.delete(roomId);
     } else {
@@ -116,9 +157,11 @@ function leaveCurrentRoom(socket: Socket): void {
       });
     }
   }
-
   socket.leave(roomId);
   socket.data.roomId = null;
+  if (io) {
+    broadcastRoomsList(io);
+  }
 }
 
 async function startServer(): Promise<void> {
@@ -127,12 +170,16 @@ async function startServer(): Promise<void> {
   app.use(express.json());
 
   app.get('/api/health', (_req, res) => {
-    const roomStats: Record<string, { players: number; mode: string; status: string }> = {};
+    const roomStats: Record<
+      string,
+      { players: number; mode: string; mapId: string; status: string }
+    > = {};
     let totalPlayers = 0;
     for (const [roomId, room] of rooms.entries()) {
       roomStats[roomId] = {
         players: room.players.size,
         mode: room.mode,
+        mapId: room.mapId,
         status: room.status,
       };
       totalPlayers += room.players.size;
@@ -154,6 +201,11 @@ async function startServer(): Promise<void> {
 
   io.on('connection', (socket) => {
     socket.data.isAdmin = false;
+    socket.emit('rooms_list', getRoomsList());
+
+    socket.on('get_rooms', () => {
+      socket.emit('rooms_list', getRoomsList());
+    });
 
     socket.on('admin:auth', (payload: unknown) => {
       const secretKey =
@@ -169,7 +221,7 @@ async function startServer(): Promise<void> {
     });
 
     socket.on('join_room', (payload: Record<string, unknown> = {}) => {
-      leaveCurrentRoom(socket);
+      leaveCurrentRoom(socket, io);
 
       const action = payload.action === 'create' ? 'create' : 'join';
       const playerName = sanitizeName(payload.name);
@@ -178,6 +230,7 @@ async function startServer(): Promise<void> {
 
       if (action === 'create') {
         const mode: 'FREE_ROAM' | 'RACE' = payload.mode === 'RACE' ? 'RACE' : 'FREE_ROAM';
+        const mapId = sanitizeMapId(payload.mapId);
         if (targetRoomId && rooms.has(targetRoomId)) {
           socket.emit('join_error', {
             message: `Mã phòng "${targetRoomId}" đã tồn tại. Vui lòng chọn mã khác hoặc để trống để tự tạo.`,
@@ -190,6 +243,7 @@ async function startServer(): Promise<void> {
         room = {
           id: targetRoomId,
           mode,
+          mapId,
           status: mode === 'RACE' ? 'WAITING' : 'FREE_ROAM',
           hostId: socket.id,
           players: new Map(),
@@ -223,6 +277,7 @@ async function startServer(): Promise<void> {
             room = {
               id: newId,
               mode: 'FREE_ROAM',
+              mapId: DEFAULT_MAP_ID,
               status: 'FREE_ROAM',
               hostId: socket.id,
               players: new Map(),
@@ -263,6 +318,7 @@ async function startServer(): Promise<void> {
       socket.emit('room_joined', {
         roomId: room.id,
         mode: room.mode,
+        mapId: room.mapId,
         status: room.status,
         hostId: room.hostId,
         playerId: socket.id,
@@ -276,6 +332,8 @@ async function startServer(): Promise<void> {
         hostId: room.hostId,
         status: room.status,
       });
+
+      broadcastRoomsList(io);
     });
 
     socket.on('start_race', () => {
@@ -303,10 +361,12 @@ async function startServer(): Promise<void> {
         slots,
         countdownSec: 3,
       });
+
+      broadcastRoomsList(io);
     });
 
     socket.on('leave_room', () => {
-      leaveCurrentRoom(socket);
+      leaveCurrentRoom(socket, io);
     });
 
     socket.on('player_move', (data: Record<string, unknown> | undefined) => {
@@ -361,7 +421,7 @@ async function startServer(): Promise<void> {
     });
 
     socket.on('disconnect', () => {
-      leaveCurrentRoom(socket);
+      leaveCurrentRoom(socket, io);
     });
   });
 

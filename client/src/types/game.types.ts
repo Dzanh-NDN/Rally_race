@@ -3,6 +3,7 @@ export type ControlMode = 'mouse' | 'keyboard';
 export type TransmissionMode = 'auto' | 'manual';
 export type RoomMode = 'FREE_ROAM' | 'RACE';
 export type RoomStatus = 'FREE_ROAM' | 'WAITING' | 'RACING';
+export type LobbyRoomStatus = 'WAITING' | 'RACING';
 export type CameraMode = 0 | 1 | 2;
 export type RoomAction = 'join' | 'create';
 export type ToastType = 'join' | 'leave' | 'host';
@@ -50,10 +51,21 @@ export interface PlayerState {
 export interface RoomInfo {
   roomId: string;
   mode: RoomMode;
+  mapId?: string;
   status: RoomStatus;
   hostId: string;
   myId: string;
   players: Record<string, PlayerState>;
+}
+
+export interface LobbyRoomSummary {
+  roomId: string;
+  hostName: string;
+  mode: RoomMode;
+  mapId: string;
+  playerCount: number;
+  maxPlayers: number;
+  status: LobbyRoomStatus;
 }
 
 export interface TelemetryData {
@@ -107,6 +119,7 @@ export interface JoinRoomPayload {
   name: string;
   roomId: string;
   mode: RoomMode;
+  mapId?: string;
   carConfig: CarTuningConfig;
 }
 

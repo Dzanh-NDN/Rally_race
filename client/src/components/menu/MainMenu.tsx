@@ -1,9 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Settings } from 'lucide-react';
-import { RoomAction, RoomMode } from '../../types/game.types';
+import { Crown, KeyRound, MapPin, RefreshCw, Settings, Users } from 'lucide-react';
+import { LobbyRoomSummary, RoomAction, RoomMode } from '../../types/game.types';
+import { requestLobbyRooms, subscribeLobbyRooms } from '../../services/socketService';
 import { loadPlayerName, savePlayerName } from '../../services/storageService';
 
 const MAX_NAME_LENGTH = 15;
+
+const MAP_LABELS: Record<string, string> = {
+  mountain_pass: 'Đèo Núi Rally',
+  forest_trail: 'Rừng Thông Đèo Dốc',
+  desert_canyon: 'Hẻm Núi Hoang Mạc',
+};
+
+function getMapName(mapId: string): string {
+  return MAP_LABELS[mapId] || mapId || 'Đèo Núi Rally';
+}
 
 function sanitizePlayerName(rawName: string): string {
   const cleaned = String(rawName || '')
@@ -39,21 +50,38 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onOpenSettings,
 }) => {
   const [playerName, setPlayerName] = useState<string>(() => loadPlayerName());
-  const [roomId, setRoomId] = useState<string>('');
+  const [createRoomId, setCreateRoomId] = useState<string>('');
+  const [quickRoomCode, setQuickRoomCode] = useState<string>('');
   const [actionType, setActionType] = useState<RoomAction>('join');
   const [selectedMode, setSelectedMode] = useState<RoomMode>('FREE_ROAM');
+  const [rooms, setRooms] = useState<LobbyRoomSummary[]>([]);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [localError, setLocalError] = useState<string>('');
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const refreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setLocalError(errorMessage);
   }, [errorMessage]);
 
   useEffect(() => {
-    if (isOpen) {
-      const t = window.setTimeout(() => nameInputRef.current?.focus(), 40);
-      return () => window.clearTimeout(t);
-    }
+    if (!isOpen) return;
+
+    const unsubscribe = subscribeLobbyRooms((nextRooms) => {
+      setRooms(nextRooms);
+      setIsRefreshing(false);
+    });
+    requestLobbyRooms();
+
+    const focusTimer = window.setTimeout(() => nameInputRef.current?.focus(), 40);
+    return () => {
+      unsubscribe();
+      window.clearTimeout(focusTimer);
+      if (refreshTimerRef.current) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -61,24 +89,74 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const isCreate = actionType === 'create';
   const displayedError = localError || errorMessage;
 
+  const preparePlayerName = (): string => {
+    const finalName = sanitizePlayerName(playerName);
+    setPlayerName(finalName);
+    savePlayerName(finalName);
+    return finalName;
+  };
+
   const handleActionChange = (next: RoomAction) => {
     setActionType(next);
     setLocalError('');
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleRefreshRooms = () => {
+    setIsRefreshing(true);
+    requestLobbyRooms();
+    if (refreshTimerRef.current) {
+      window.clearTimeout(refreshTimerRef.current);
+    }
+    refreshTimerRef.current = window.setTimeout(() => {
+      setIsRefreshing(false);
+      refreshTimerRef.current = null;
+    }, 600);
+  };
+
+  const handleJoinListedRoom = (room: LobbyRoomSummary) => {
+    const isFull = room.playerCount >= room.maxPlayers;
+    const isRacing = room.status === 'RACING';
+    if (isFull || isRacing || isLoading) return;
+
+    setLocalError('');
+    const finalName = preparePlayerName();
+    onSubmit({
+      action: 'join',
+      name: finalName,
+      roomId: room.roomId,
+      mode: room.mode,
+    });
+  };
+
+  const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError('');
-    const finalName = sanitizePlayerName(playerName);
-    const finalRoom = sanitizeRoomId(roomId);
-    setPlayerName(finalName);
-    setRoomId(finalRoom);
-    savePlayerName(finalName);
+    const finalName = preparePlayerName();
+    const finalRoom = sanitizeRoomId(createRoomId);
+    setCreateRoomId(finalRoom);
     onSubmit({
-      action: actionType,
+      action: 'create',
       name: finalName,
       roomId: finalRoom,
       mode: selectedMode,
+    });
+  };
+
+  const handleQuickJoinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalCode = sanitizeRoomId(quickRoomCode);
+    if (!finalCode) {
+      setLocalError('Vui lòng nhập mã phòng để vào nhanh.');
+      return;
+    }
+    setLocalError('');
+    setQuickRoomCode(finalCode);
+    const finalName = preparePlayerName();
+    onSubmit({
+      action: 'join',
+      name: finalName,
+      roomId: finalCode,
+      mode: 'FREE_ROAM',
     });
   };
 
@@ -90,7 +168,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       aria-modal="true"
       aria-label="Đăng nhập đường đua"
     >
-      <div className="menu-panel">
+      <div className="menu-panel menu-panel-wide">
         <div className="login-header">
           <div className="login-kicker">
             <span>Multiplayer Rally</span>
@@ -98,72 +176,147 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             <span className="tabular-nums">Tối đa 5 tay đua</span>
           </div>
           <h1>ĐÈO NÚI RALLY 3D</h1>
-          <p>Chọn tham gia phòng sẵn có hoặc tạo phòng mới với chế độ bạn muốn.</p>
+          <p>Tham gia phòng đang hoạt động hoặc tạo phòng mới với chế độ bạn muốn.</p>
         </div>
 
-        <form onSubmit={handleSubmit} noValidate>
-          <div className="login-field">
-            <label htmlFor="login-name">Tên tay đua</label>
-            <input
-              ref={nameInputRef}
-              type="text"
-              id="login-name"
-              maxLength={MAX_NAME_LENGTH}
-              autoComplete="off"
-              value={playerName}
-              onChange={(e) => setPlayerName(e.target.value)}
-              placeholder="VD: SpeedRacer (tối đa 15 ký tự)"
-            />
-            <span className="field-hint">Bỏ trống sẽ tự tạo tên mặc định (Racer_xxxx)</span>
-          </div>
+        <div className="login-field">
+          <label htmlFor="login-name">Tên tay đua</label>
+          <input
+            ref={nameInputRef}
+            type="text"
+            id="login-name"
+            maxLength={MAX_NAME_LENGTH}
+            autoComplete="off"
+            value={playerName}
+            onChange={(e) => setPlayerName(e.target.value)}
+            placeholder="VD: SpeedRacer (tối đa 15 ký tự)"
+          />
+          <span className="field-hint">Bỏ trống sẽ tự tạo tên mặc định (Racer_xxxx)</span>
+        </div>
 
-          <div className="login-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!isCreate}
-              className={`login-tab ${!isCreate ? 'active' : ''}`}
-              onClick={() => handleActionChange('join')}
-            >
-              VÀO PHÒNG
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isCreate}
-              className={`login-tab ${isCreate ? 'active' : ''}`}
-              onClick={() => handleActionChange('create')}
-            >
-              TẠO PHÒNG MỚI
-            </button>
-          </div>
+        <div className="login-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isCreate}
+            className={`login-tab ${!isCreate ? 'active' : ''}`}
+            onClick={() => handleActionChange('join')}
+          >
+            PHÒNG ĐANG HOẠT ĐỘNG
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isCreate}
+            className={`login-tab ${isCreate ? 'active' : ''}`}
+            onClick={() => handleActionChange('create')}
+          >
+            TẠO PHÒNG MỚI
+          </button>
+        </div>
 
-          <div className="login-field">
-            <label htmlFor="login-room">
-              {isCreate ? 'Mã phòng tự đặt ' : 'Mã phòng '}
-              <span className="opt-tag">(Không bắt buộc)</span>
-            </label>
-            <input
-              type="text"
-              id="login-room"
-              maxLength={12}
-              autoComplete="off"
-              value={roomId}
-              onChange={(e) => setRoomId(e.target.value)}
-              placeholder={
-                isCreate
-                  ? 'Để trống để tạo mã ngẫu nhiên (VD: RL-XXXX)'
-                  : 'Để trống để ghép phòng ngẫu nhiên'
-              }
-            />
-            <span className="field-hint">
-              {isCreate
-                ? 'Chia sẻ mã phòng này cho bạn bè để cùng tham gia.'
-                : 'Tự động nhận diện chế độ của phòng khi nhập mã.'}
-            </span>
-          </div>
+        {!isCreate ? (
+          <div className="rooms-board">
+            <div className="rooms-board-header">
+              <div className="rooms-board-title">
+                <span>Danh sách phòng đang hoạt động</span>
+                <span className="rooms-count-pill tabular-nums">{rooms.length}</span>
+              </div>
+              <button
+                type="button"
+                className="rooms-refresh-btn"
+                onClick={handleRefreshRooms}
+                disabled={isRefreshing}
+                title="Làm mới danh sách phòng"
+              >
+                <RefreshCw size={13} className={isRefreshing ? 'spin' : ''} />
+                <span>Làm mới</span>
+              </button>
+            </div>
 
-          {isCreate && (
+            {rooms.length === 0 ? (
+              <div className="rooms-empty">
+                <p>Chưa có phòng nào đang hoạt động.</p>
+                <button
+                  type="button"
+                  className="rooms-empty-create-btn"
+                  onClick={() => handleActionChange('create')}
+                >
+                  + Tạo phòng đầu tiên
+                </button>
+              </div>
+            ) : (
+              <ul className="rooms-list">
+                {rooms.map((room) => {
+                  const isFull = room.playerCount >= room.maxPlayers;
+                  const isRacing = room.status === 'RACING';
+                  const isDisabled = isFull || isRacing || isLoading;
+                  const modeLabel = room.mode === 'RACE' ? 'Đua tranh hạng' : 'Chạy tự do';
+                  const statusLabel = isRacing ? 'Đang đua' : 'Đang chờ';
+
+                  return (
+                    <li key={room.roomId} className="room-card">
+                      <div className="room-card-info">
+                        <div className="room-card-top">
+                          <span className="room-code-badge tabular-nums">{room.roomId}</span>
+                          <span className="room-host-name">
+                            <Crown size={12} />
+                            <span>{room.hostName}</span>
+                          </span>
+                        </div>
+                        <div className="room-card-meta">
+                          <span className="room-meta-chip mode">{modeLabel}</span>
+                          <span className="room-meta-chip">
+                            <MapPin size={11} />
+                            <span>{getMapName(room.mapId)}</span>
+                          </span>
+                          <span className="room-meta-chip tabular-nums">
+                            <Users size={11} />
+                            <span>
+                              {room.playerCount}/{room.maxPlayers}
+                            </span>
+                          </span>
+                          <span
+                            className={`room-status-badge ${isRacing ? 'racing' : 'waiting'}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="room-join-btn"
+                        disabled={isDisabled}
+                        onClick={() => handleJoinListedRoom(room)}
+                      >
+                        {isRacing ? 'Đang đua' : isFull ? 'Đã đầy' : 'Tham gia'}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        ) : (
+          <form onSubmit={handleCreateSubmit} noValidate>
+            <div className="login-field">
+              <label htmlFor="login-room">
+                Mã phòng tự đặt <span className="opt-tag">(Không bắt buộc)</span>
+              </label>
+              <input
+                type="text"
+                id="login-room"
+                maxLength={12}
+                autoComplete="off"
+                value={createRoomId}
+                onChange={(e) => setCreateRoomId(e.target.value)}
+                placeholder="Để trống để tạo mã ngẫu nhiên (VD: RL-XXXX)"
+              />
+              <span className="field-hint">
+                Chia sẻ mã phòng này cho bạn bè để cùng tham gia.
+              </span>
+            </div>
+
             <div className="login-field">
               <label>Chọn chế độ chơi</label>
               <div className="mode-grid">
@@ -198,37 +351,52 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 </label>
               </div>
             </div>
-          )}
 
-          {displayedError && (
-            <div className="login-error" role="alert">
-              {displayedError}
-            </div>
-          )}
+            <button type="submit" className="login-submit-btn" disabled={isLoading}>
+              {isLoading ? 'ĐANG TẠO PHÒNG...' : 'TẠO PHÒNG & VÀO'}
+            </button>
+          </form>
+        )}
 
-          <button type="submit" className="login-submit-btn" disabled={isLoading}>
-            {isLoading
-              ? isCreate
-                ? 'ĐANG TẠO PHÒNG...'
-                : 'ĐANG VÀO PHÒNG...'
-              : isCreate
-                ? 'TẠO PHÒNG & VÀO'
-                : 'VÀO ĐƯỜNG ĐUA'}
-          </button>
-        </form>
+        {displayedError && (
+          <div className="login-error" role="alert">
+            {displayedError}
+          </div>
+        )}
 
-        <div className="login-footer-actions">
+        <div className="login-footer-actions login-footer-split">
           <button
             type="button"
-            className="login-settings-btn"
+            className="login-settings-btn compact"
             onClick={(e) => {
               e.stopPropagation();
               onOpenSettings();
             }}
           >
             <Settings size={15} />
-            <span>Cài đặt điều khiển &amp; Âm thanh</span>
+            <span>Cài đặt</span>
           </button>
+
+          <form className="quick-join-form" onSubmit={handleQuickJoinSubmit} noValidate>
+            <KeyRound size={14} className="quick-join-icon" />
+            <input
+              type="text"
+              className="quick-join-input"
+              maxLength={12}
+              autoComplete="off"
+              value={quickRoomCode}
+              onChange={(e) => setQuickRoomCode(e.target.value)}
+              placeholder="Mã phòng riêng..."
+              aria-label="Nhập mã phòng riêng"
+            />
+            <button
+              type="submit"
+              className="quick-join-btn"
+              disabled={isLoading || !quickRoomCode.trim()}
+            >
+              Vào mã
+            </button>
+          </form>
         </div>
       </div>
     </div>

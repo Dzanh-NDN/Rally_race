@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { io, Socket } from 'socket.io-client';
 import {
   CarTuningConfig,
+  LobbyRoomSummary,
   PlayerState,
   RoomInfo,
   RoomMode,
@@ -12,6 +13,29 @@ import { createNameplate, NameplateSprite } from '../engine/Nameplate3D';
 import { WorldInstance } from '../engine/WorldBuilder';
 
 const ENV_SERVER_URL = (import.meta.env.VITE_SERVER_URL || '').trim().replace(/\/+$/, '');
+
+let activeSocketService: SocketService | null = null;
+let latestLobbyRooms: LobbyRoomSummary[] = [];
+let pendingLobbyRequest = false;
+const lobbyRoomListeners = new Set<(rooms: LobbyRoomSummary[]) => void>();
+
+export function subscribeLobbyRooms(
+  listener: (rooms: LobbyRoomSummary[]) => void
+): () => void {
+  lobbyRoomListeners.add(listener);
+  listener(latestLobbyRooms);
+  return () => {
+    lobbyRoomListeners.delete(listener);
+  };
+}
+
+export function requestLobbyRooms(): void {
+  if (activeSocketService) {
+    activeSocketService.requestRooms();
+  } else {
+    pendingLobbyRequest = true;
+  }
+}
 
 export interface RemotePlayerEntry {
   id: string;
@@ -44,6 +68,7 @@ export interface OutgoingPlayerMove {
 }
 
 export interface SocketCallbacks {
+  onRoomsList?: (rooms: LobbyRoomSummary[]) => void;
   onRoomJoined?: (info: RoomInfo & { playerName: string; playerCount: number }) => void;
   onRoomUpdated?: (info: RoomInfo) => void;
   onPlayerJoined?: (data: { playerId: string; playerName: string; hostId: string }) => void;
@@ -71,9 +96,11 @@ function applyRemoteCarConfig(
   carConfig: Partial<CarTuningConfig> & { wing?: boolean; fog?: boolean; height?: number } = {}
 ): void {
   if (!meshParts) return;
+
   if (carConfig.color !== undefined) {
     meshParts.paintMat.color.set(carConfig.color || '#d62828');
   }
+
   const hasWing = Boolean(carConfig.rearWing ?? carConfig.wing);
   meshParts.rearWingGroup.visible = hasWing;
 
@@ -107,17 +134,17 @@ export class SocketService {
   private world: WorldInstance;
   private serverUrl: string;
   private callbacks: SocketCallbacks;
-
   private socket: Socket | null = null;
   private myPlayerId: string | null = null;
   private currentRoomId: string | null = null;
   private currentMode: RoomMode = 'FREE_ROAM';
+  private currentMapId = 'mountain_pass';
   private currentStatus: RoomStatus = 'FREE_ROAM';
   private currentHostId: string | null = null;
   private roomPlayersData: Record<string, PlayerState> = {};
   private lastSendTime = 0;
   private pendingJoinHandler: (() => void) | null = null;
-
+  private isJoining = false;
   private readonly SEND_INTERVAL_MS = 33;
   private remotePlayers = new Map<string, RemotePlayerEntry>();
   private tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -132,6 +159,7 @@ export class SocketService {
     this.world = world;
     this.callbacks = callbacks;
     this.serverUrl = serverUrl;
+    activeSocketService = this;
 
     if (typeof window !== 'undefined') {
       window.adminState = window.adminState || {
@@ -140,7 +168,6 @@ export class SocketService {
         noclip: false,
         lowGravity: false,
       };
-
       window.unlockAdmin = (password: string) => {
         const secretKey = typeof password === 'string' ? password : String(password ?? '');
         if (!secretKey) {
@@ -150,6 +177,11 @@ export class SocketService {
         return 'Đang gửi yêu cầu xác thực Admin lên server...';
       };
     }
+
+    if (pendingLobbyRequest || lobbyRoomListeners.size > 0) {
+      pendingLobbyRequest = false;
+      this.requestRooms();
+    }
   }
 
   private emitRoomUpdated(): void {
@@ -157,6 +189,7 @@ export class SocketService {
       this.callbacks.onRoomUpdated?.({
         roomId: this.currentRoomId,
         mode: this.currentMode,
+        mapId: this.currentMapId,
         status: this.currentStatus,
         hostId: this.currentHostId,
         myId: this.myPlayerId,
@@ -200,7 +233,6 @@ export class SocketService {
     data: Partial<PlayerState> & { rx?: number; ry?: number; rz?: number }
   ): void {
     entry.targetPos.set(Number(data.x) || 0, Number(data.y) || 0, Number(data.z) || 0);
-
     if (
       data.qx !== undefined &&
       data.qy !== undefined &&
@@ -219,7 +251,6 @@ export class SocketService {
       this.tempEuler.set(Number(data.rx) || 0, Number(data.ry) || 0, Number(data.rz) || 0);
       entry.targetQuat.setFromEuler(this.tempEuler);
     }
-
     entry.speed = Number(data.speed) || 0;
     if (typeof data.progress === 'number') entry.progress = data.progress;
     if (typeof data.finished === 'boolean') entry.finished = data.finished;
@@ -280,11 +311,27 @@ export class SocketService {
   }
 
   private setupSocketListeners(s: Socket): void {
+    s.on('connect', () => {
+      if (pendingLobbyRequest || lobbyRoomListeners.size > 0) {
+        pendingLobbyRequest = false;
+        s.emit('get_rooms');
+      }
+    });
+
+    s.on('rooms_list', (rooms: LobbyRoomSummary[]) => {
+      const normalized = Array.isArray(rooms) ? rooms : [];
+      latestLobbyRooms = normalized;
+      this.callbacks.onRoomsList?.(normalized);
+      lobbyRoomListeners.forEach((listener) => listener(normalized));
+    });
+
     s.on('room_joined', (payload) => {
+      this.isJoining = false;
       this.clearAllRemotePlayers();
       this.myPlayerId = payload.playerId || s.id || null;
       this.currentRoomId = payload.roomId;
       this.currentMode = payload.mode === 'RACE' ? 'RACE' : 'FREE_ROAM';
+      this.currentMapId = payload.mapId || 'mountain_pass';
       this.currentStatus = payload.status || 'FREE_ROAM';
       this.currentHostId = payload.hostId || this.myPlayerId;
       this.roomPlayersData = { ...(payload.players || {}) };
@@ -299,6 +346,7 @@ export class SocketService {
         this.callbacks.onRoomJoined?.({
           roomId: this.currentRoomId,
           mode: this.currentMode,
+          mapId: this.currentMapId,
           status: this.currentStatus,
           hostId: this.currentHostId,
           myId: this.myPlayerId,
@@ -313,6 +361,7 @@ export class SocketService {
     });
 
     s.on('join_error', (payload) => {
+      this.isJoining = false;
       this.currentRoomId = null;
       const msg = payload?.message || 'Không thể vào phòng. Vui lòng thử lại.';
       this.callbacks.onJoinError?.(msg);
@@ -376,10 +425,8 @@ export class SocketService {
         (typeof payload === 'object' && payload?.playerName) ||
         this.roomPlayersData[leftId]?.name ||
         'Racer';
-
       let newHostId: string | null = null;
       let newHostName: string | null = null;
-
       if (payload && typeof payload === 'object') {
         if (payload.hostId) this.currentHostId = payload.hostId;
         if (payload.status) this.currentStatus = payload.status;
@@ -391,12 +438,10 @@ export class SocketService {
             'Racer';
         }
       }
-
       delete this.roomPlayersData[leftId];
       this.removeRemotePlayer(leftId);
       this.emitRoomUpdated();
       this.notifyCount();
-
       this.callbacks.onPlayerLeft?.({
         playerId: leftId,
         playerName: leftName,
@@ -442,13 +487,15 @@ export class SocketService {
     });
 
     s.on('disconnect', () => {
+      this.isJoining = false;
       this.currentRoomId = null;
       this.currentStatus = 'FREE_ROAM';
       this.clearAllRemotePlayers();
     });
 
     s.on('connect_error', () => {
-      if (!this.currentRoomId) {
+      if (this.isJoining && !this.currentRoomId) {
+        this.isJoining = false;
         this.callbacks.onJoinError?.(
           'Không kết nối được tới máy chủ Multiplayer. Hãy kiểm tra server.'
         );
@@ -469,6 +516,16 @@ export class SocketService {
     return this.socket;
   }
 
+  public requestRooms(): void {
+    const s = this.ensureSocket();
+    if (s.connected) {
+      s.emit('get_rooms');
+    } else {
+      pendingLobbyRequest = true;
+      s.connect();
+    }
+  }
+
   public authenticateAdmin(secretKey: string): void {
     const s = this.ensureSocket();
     const sendAuth = () => {
@@ -487,25 +544,26 @@ export class SocketService {
     name,
     roomId,
     mode = 'FREE_ROAM',
+    mapId,
     carConfig,
   }: {
     action?: 'join' | 'create';
     name: string;
     roomId: string;
     mode?: RoomMode;
+    mapId?: string;
     carConfig: CarTuningConfig;
   }): void {
     const s = this.ensureSocket();
+    this.isJoining = true;
     const emitJoin = () => {
       this.pendingJoinHandler = null;
-      s.emit('join_room', { action, name, roomId, mode, carConfig });
+      s.emit('join_room', { action, name, roomId, mode, mapId, carConfig });
     };
-
     if (this.pendingJoinHandler) {
       s.off('connect', this.pendingJoinHandler);
       this.pendingJoinHandler = null;
     }
-
     if (s.connected) {
       emitJoin();
     } else {
@@ -521,6 +579,7 @@ export class SocketService {
   }
 
   public leaveRoom(): void {
+    this.isJoining = false;
     if (this.socket && this.socket.connected && this.currentRoomId) {
       this.socket.emit('leave_room');
     }
@@ -567,6 +626,7 @@ export class SocketService {
     for (const entry of this.remotePlayers.values()) {
       entry.mesh.position.lerp(entry.targetPos, alpha);
       entry.mesh.quaternion.slerp(entry.targetQuat, alpha);
+
       const wheels = entry.meshParts?.wheels;
       if (wheels && entry.speed) {
         const spin = (entry.speed * dt) / 0.4;
@@ -599,6 +659,9 @@ export class SocketService {
 
   public dispose(): void {
     this.leaveRoom();
+    if (activeSocketService === this) {
+      activeSocketService = null;
+    }
     if (this.socket) {
       this.socket.removeAllListeners();
       this.socket.disconnect();
