@@ -5,6 +5,7 @@ import {
   CarTuningConfig,
   ControlMode,
   GameSettings,
+  KeyBindings,
   LeaderboardEntry,
   PlayerState,
   RoomInfo,
@@ -43,8 +44,8 @@ export interface GameEngineCallbacks {
 }
 
 const FOG_COLOR = 0xecd2ae;
-const TELEMETRY_INTERVAL_MS = 40; // ~25 Hz HUD update rate to avoid 60fps React re-renders
-const LEADERBOARD_INTERVAL_MS = 250; // 4 Hz standings sync
+const TELEMETRY_INTERVAL_MS = 40;
+const LEADERBOARD_INTERVAL_MS = 250;
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -102,11 +103,9 @@ export class GameEngine {
   private rafId = 0;
   private softwareTimerId = 0;
   private destroyed = false;
-
   private lastTelemetryTime = 0;
   private lastLeaderboardTime = 0;
   private latestTelemetry: TelemetryData;
-
   private resizeObserver: ResizeObserver | null = null;
 
   constructor(container: HTMLElement, callbacks: GameEngineCallbacks = {}) {
@@ -122,7 +121,6 @@ export class GameEngine {
     this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0046);
 
     this.camera = new THREE.PerspectiveCamera(62, width / height, 0.1, 650);
-
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
@@ -135,10 +133,8 @@ export class GameEngine {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
-
     container.appendChild(this.renderer.domElement);
 
-    // Ánh sáng
     this.scene.add(new THREE.HemisphereLight(0xdaf0ff, 0x4b6b38, 0.65));
     this.sun = new THREE.DirectionalLight(0xfff1d0, 1.05);
     this.sun.castShadow = !this.isSoftwareGl;
@@ -153,7 +149,6 @@ export class GameEngine {
     });
     this.scene.add(this.sun, this.sun.target);
 
-    // Thế giới, Xe & Âm thanh
     this.world = createWorld(this.scene);
     this.carCtrl = createCar(this.scene, this.world);
     this.sound = new SoundSynth();
@@ -308,7 +303,6 @@ export class GameEngine {
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
-
     this.startLoop();
   }
 
@@ -362,6 +356,7 @@ export class GameEngine {
     this.carCtrl.car.rotation.set(spawn.pitch, spawn.yaw, 0);
     this.inputManager.resetSteer();
     this.inputManager.updateCamera(true, 0, this.carCtrl.state);
+
     const offsetToStart =
       (3.6 + Math.min(4, Math.max(0, Math.floor(slotIndex))) * 3.8) / this.world.curveLength;
     this.raceLapState.active = true;
@@ -432,6 +427,7 @@ export class GameEngine {
       steerSensitivity: this.inputManager.getSteerSensitivity(),
       volume: audio.volume,
       muted: audio.muted,
+      keyBindings: this.inputManager.getKeyBindings(),
     });
   }
 
@@ -504,7 +500,6 @@ export class GameEngine {
 
   private stepFrame = (): void => {
     if (this.destroyed) return;
-
     const rawDt = this.clock.getDelta();
     const dt = Math.min(rawDt, 0.05);
 
@@ -543,6 +538,7 @@ export class GameEngine {
     } else {
       const hud = this.carCtrl.update(dt, this.inputManager);
       const inputs = this.inputManager.getInputs();
+
       this.inputManager.updateCamera(false, dt, this.carCtrl.state);
       this.sun.position.set(
         this.carCtrl.car.position.x + 40,
@@ -588,6 +584,7 @@ export class GameEngine {
         const step = ((roadInfo.u - this.raceLapState.prevU + 1.5) % 1) - 0.5;
         this.raceLapState.totalProgress += step;
         this.raceLapState.prevU = roadInfo.u;
+
         if (this.raceLapState.totalProgress >= this.raceLapState.targetProgress) {
           this.raceLapState.finished = true;
           this.raceLapState.finishTimeMs = this.raceLapState.startTimeMs
@@ -624,13 +621,13 @@ export class GameEngine {
           justFinished
         );
       }
+
       if (justFinished) {
         this.syncLeaderboardAndSpectate();
       }
     }
 
     this.socketService.update(dt);
-
     const nowMs = performance.now();
     if (this.roomInfo && nowMs - this.lastLeaderboardTime >= LEADERBOARD_INTERVAL_MS) {
       this.lastLeaderboardTime = nowMs;
@@ -638,7 +635,6 @@ export class GameEngine {
     }
 
     this.renderer.render(this.scene, this.camera);
-
     if (this.isSoftwareGl) {
       this.afterDraw(this.stepFrame);
     } else {
@@ -689,8 +685,6 @@ export class GameEngine {
       this.softwareTimerId = 0;
     }
   }
-
-  // ---------- Public API for React UI ----------
 
   public joinOrCreateRoom(params: {
     action: 'join' | 'create';
@@ -826,6 +820,16 @@ export class GameEngine {
     this.emitSettingsSnapshot();
   }
 
+  public setKeyBindings(bindings: KeyBindings): void {
+    this.inputManager.setKeyBindings(bindings);
+    this.emitSettingsSnapshot();
+  }
+
+  public resetKeyBindings(): void {
+    this.inputManager.resetKeyBindings();
+    this.emitSettingsSnapshot();
+  }
+
   public setVolume(vol: number): void {
     this.sound.unlock();
     this.sound.setVolume(vol);
@@ -902,6 +906,7 @@ export class GameEngine {
         true
       );
     }
+
     this.callbacks.onToast?.('🏁 Đã dịch chuyển tới trước vạch đích!', 'host');
   }
 
@@ -923,7 +928,6 @@ export class GameEngine {
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
-
     this.inputManager.dispose();
     this.socketService.dispose();
     this.carCtrl.dispose();

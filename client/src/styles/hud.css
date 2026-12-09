@@ -544,8 +544,11 @@
 }
 
 .settings-panel {
-  width: 410px;
+  width: 450px;
   max-width: 100%;
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
   padding: 20px 22px;
   background: rgba(26, 18, 13, 0.96);
   color: #f5efe8;
@@ -555,7 +558,7 @@
 }
 
 .settings-panel h2 {
-  margin: 0 0 14px;
+  margin: 0 0 12px;
   font-family: var(--font-display);
   font-size: 18px;
   color: #ffcc80;
@@ -569,6 +572,148 @@
   font-size: 12px;
   color: #bcaaa4;
   font-weight: 500;
+}
+
+.settings-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.settings-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #bcaaa4;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.settings-tab:hover {
+  color: #fff;
+}
+
+.settings-tab.active {
+  background: rgba(239, 108, 0, 0.92);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(230, 81, 0, 0.4);
+}
+
+.settings-body {
+  overflow-y: auto;
+  padding-right: 2px;
+  margin-bottom: 10px;
+}
+
+.keybind-conflict {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: rgba(211, 47, 47, 0.24);
+  border: 1px solid rgba(255, 82, 82, 0.52);
+  color: #ffab91;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.keybind-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+
+.keybind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.keybind-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.keybind-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.keybind-code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #a1887f;
+}
+
+.keybind-btn {
+  min-width: 146px;
+  padding: 7px 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 183, 77, 0.38);
+  background: rgba(255, 183, 77, 0.12);
+  color: #ffcc80;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.keybind-btn:hover {
+  background: rgba(255, 183, 77, 0.22);
+  border-color: rgba(255, 183, 77, 0.65);
+}
+
+.keybind-btn.listening {
+  border-color: #ffb74d;
+  background: rgba(239, 108, 0, 0.34);
+  color: #ffffff;
+  font-family: var(--font-sans);
+}
+
+.settings-reset-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e0d6ce;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.settings-reset-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
 }
 
 .sens-val,

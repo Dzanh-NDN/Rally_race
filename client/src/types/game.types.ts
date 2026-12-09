@@ -8,6 +8,19 @@ export type CameraMode = 0 | 1 | 2;
 export type RoomAction = 'join' | 'create';
 export type ToastType = 'join' | 'leave' | 'host';
 
+export type KeyAction =
+  | 'throttle'
+  | 'brake'
+  | 'steerLeft'
+  | 'steerRight'
+  | 'shiftUp'
+  | 'shiftDown'
+  | 'handbrake'
+  | 'camera'
+  | 'resetCar';
+
+export type KeyBindings = Record<KeyAction, string>;
+
 export interface CarTuningConfig {
   enginePower: number;
   tireGrip: number;
@@ -25,6 +38,7 @@ export interface GameSettings {
   steerSensitivity: number;
   volume: number;
   muted: boolean;
+  keyBindings: KeyBindings;
 }
 
 export interface PlayerState {

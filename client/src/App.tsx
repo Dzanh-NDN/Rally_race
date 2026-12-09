@@ -5,6 +5,7 @@ import {
   CarTuningConfig,
   ControlMode,
   GameSettings,
+  KeyBindings,
   LeaderboardEntry,
   RoomInfo,
   SpectateTarget,
@@ -13,7 +14,14 @@ import {
   ToastType,
   TransmissionMode,
 } from './types/game.types';
-import { DEFAULT_SETTINGS, DEFAULT_TUNING, loadAllGameSettings, loadGarageConfig } from './services/storageService';
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_TUNING,
+  loadAllGameSettings,
+  loadGarageConfig,
+  resetKeyBindings,
+  saveKeyBindings,
+} from './services/storageService';
 import { GameEngine, ScreenPhase } from './engine/GameEngine';
 import { MainMenu } from './components/menu/MainMenu';
 import { LobbyModal } from './components/lobby/LobbyModal';
@@ -65,7 +73,9 @@ export function App() {
   const [garageOpen, setGarageOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tuning, setTuning] = useState<CarTuningConfig>(() => loadGarageConfig() || DEFAULT_TUNING);
-  const [settings, setSettings] = useState<GameSettings>(() => loadAllGameSettings() || DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<GameSettings>(
+    () => loadAllGameSettings() || DEFAULT_SETTINGS
+  );
   const [telemetry, setTelemetry] = useState<TelemetryData>(INITIAL_TELEMETRY);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -145,6 +155,40 @@ export function App() {
     engineRef.current?.joinOrCreateRoom(payload);
   };
 
+  const handleOpenSettings = () => {
+    if (engineRef.current) {
+      engineRef.current.setSettingsOpen(true);
+    } else {
+      setSettingsOpen(true);
+    }
+  };
+
+  const handleCloseSettings = () => {
+    if (engineRef.current) {
+      engineRef.current.setSettingsOpen(false);
+    } else {
+      setSettingsOpen(false);
+    }
+  };
+
+  const handleChangeKeyBindings = (bindings: KeyBindings) => {
+    if (engineRef.current) {
+      engineRef.current.setKeyBindings(bindings);
+    } else {
+      saveKeyBindings(bindings);
+      setSettings((prev) => ({ ...prev, keyBindings: bindings }));
+    }
+  };
+
+  const handleResetKeyBindings = () => {
+    if (engineRef.current) {
+      engineRef.current.resetKeyBindings();
+    } else {
+      const defaults = resetKeyBindings();
+      setSettings((prev) => ({ ...prev, keyBindings: defaults }));
+    }
+  };
+
   const handleUpdateTuning = (partial: Partial<CarTuningConfig>) => {
     if (!engineRef.current) return;
     setTuning(engineRef.current.updateTuning(partial));
@@ -182,7 +226,7 @@ export function App() {
         isLoading={joinLoading}
         errorMessage={joinError}
         onSubmit={handleJoinSubmit}
-        onOpenSettings={() => engineRef.current?.setSettingsOpen(true)}
+        onOpenSettings={handleOpenSettings}
       />
 
       {/* Lobby Modal (RACE mode waiting room) */}
@@ -222,9 +266,10 @@ export function App() {
         telemetry={telemetry}
         controlMode={settings.controlMode}
         transmissionMode={settings.transmissionMode}
+        keyBindings={settings.keyBindings}
         roomInfo={roomInfo}
         onOpenGarage={() => engineRef.current?.setGarageOpen(true)}
-        onOpenSettings={() => engineRef.current?.setSettingsOpen(true)}
+        onOpenSettings={handleOpenSettings}
         onLeaveRoom={() => engineRef.current?.leaveRoom()}
       />
 
@@ -270,7 +315,9 @@ export function App() {
         onChangeSensitivity={(v: number) => engineRef.current?.setSteerSensitivity(v)}
         onChangeVolume={(v: number) => engineRef.current?.setVolume(v)}
         onToggleMute={() => engineRef.current?.toggleMute()}
-        onClose={() => engineRef.current?.setSettingsOpen(false)}
+        onChangeKeyBindings={handleChangeKeyBindings}
+        onResetKeyBindings={handleResetKeyBindings}
+        onClose={handleCloseSettings}
       />
 
       {/* Admin Cheat Modal */}

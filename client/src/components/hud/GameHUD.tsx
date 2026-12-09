@@ -1,6 +1,13 @@
 import React from 'react';
 import { LogOut, Settings, Wrench } from 'lucide-react';
-import { ControlMode, RoomInfo, TelemetryData, TransmissionMode } from '../../types/game.types';
+import {
+  ControlMode,
+  KeyBindings,
+  RoomInfo,
+  TelemetryData,
+  TransmissionMode,
+} from '../../types/game.types';
+import { formatKeyCode } from '../../services/storageService';
 
 export interface GameHUDProps {
   visible: boolean;
@@ -10,6 +17,7 @@ export interface GameHUDProps {
   telemetry: TelemetryData;
   controlMode: ControlMode;
   transmissionMode: TransmissionMode;
+  keyBindings: KeyBindings;
   roomInfo: RoomInfo | null;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
@@ -24,6 +32,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   telemetry,
   controlMode,
   transmissionMode,
+  keyBindings,
   roomInfo,
   onOpenGarage,
   onOpenSettings,
@@ -45,6 +54,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const rpmPct = Math.min(100, Math.max(0, ((telemetry.rpmInt - 1000) / 7000) * 100));
   const steerLeftPct = 50 + telemetry.steerNorm * 46;
   const gearClass = telemetry.gear === -1 ? 'rev' : telemetry.gear === 0 ? 'neu' : '';
+
+  const throttleKey = formatKeyCode(keyBindings.throttle);
+  const brakeKey = formatKeyCode(keyBindings.brake);
+  const steerLeftKey = formatKeyCode(keyBindings.steerLeft);
+  const steerRightKey = formatKeyCode(keyBindings.steerRight);
+  const shiftUpKey = formatKeyCode(keyBindings.shiftUp);
+  const shiftDownKey = formatKeyCode(keyBindings.shiftDown);
+  const handbrakeKey = formatKeyCode(keyBindings.handbrake);
+  const cameraKey = formatKeyCode(keyBindings.camera);
+  const resetCarKey = formatKeyCode(keyBindings.resetCar);
+  const hasKeyCConflict = Object.values(keyBindings).includes('KeyC');
 
   return (
     <>
@@ -84,13 +104,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div>
               {isMouse ? (
                 <>
-                  <b>Chuột</b>: Vô lăng · <b>C</b>: Trả tâm · <b>W / Chuột trái</b>: Ga ·{' '}
-                  <b>S / Chuột phải</b>: Phanh / Lùi (số R)
+                  <b>Chuột</b>: Vô lăng{!hasKeyCConflict && <> · <b>C</b>: Trả tâm</>} ·{' '}
+                  <b>{throttleKey} / Chuột trái</b>: Ga · <b>{brakeKey} / Chuột phải</b>: Phanh /
+                  Lùi (số R)
                 </>
               ) : (
                 <>
-                  <b>A / D hoặc ← / →</b>: Đánh lái mượt · <b>W / ↑</b>: Ga · <b>S / ↓</b>: Phanh
-                  / Lùi (số R)
+                  <b>
+                    {steerLeftKey} / {steerRightKey}
+                  </b>
+                  : Đánh lái mượt · <b>{throttleKey}</b>: Ga · <b>{brakeKey}</b>: Phanh / Lùi (số
+                  R)
                 </>
               )}
             </div>
@@ -98,15 +122,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div>
               {transmissionMode === 'auto' ? (
                 <>
-                  <b>Hộp số</b>: Tự động (W tiến / S phanh &amp; lùi)
+                  <b>Hộp số</b>: Tự động ({throttleKey} tiến / {brakeKey} phanh &amp; lùi)
                 </>
               ) : (
                 <>
-                  <b>Shift / E</b>: Lên số · <b>Ctrl / Q</b>: Xuống số
+                  <b>{shiftUpKey}</b>: Lên số · <b>{shiftDownKey}</b>: Xuống số
                 </>
               )}{' '}
-              · <b>Space</b>: Drift · <b>V</b>: Góc nhìn (<span>{telemetry.camName}</span>) ·{' '}
-              <b>Tab</b>: Garage · <b>R</b>: Cứu hộ
+              · <b>{handbrakeKey}</b>: Drift · <b>{cameraKey}</b>: Góc nhìn (
+              <span>{telemetry.camName}</span>) · <b>Tab</b>: Garage · <b>{resetCarKey}</b>: Cứu
+              hộ
             </div>
           </div>
 

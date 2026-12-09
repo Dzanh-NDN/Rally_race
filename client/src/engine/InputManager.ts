@@ -1,6 +1,12 @@
 import * as THREE from 'three';
-import { CameraMode, ControlMode, TransmissionMode } from '../types/game.types';
-import { loadControlSettings, saveControlSettings } from '../services/storageService';
+import { CameraMode, ControlMode, KeyBindings, TransmissionMode } from '../types/game.types';
+import {
+  loadControlSettings,
+  loadKeyBindings,
+  resetKeyBindings as resetStoredKeyBindings,
+  saveControlSettings,
+  saveKeyBindings,
+} from '../services/storageService';
 import { CarInputProvider, CarState } from './CarPhysics';
 import { SurfaceInfo } from './WorldBuilder';
 
@@ -44,6 +50,7 @@ export class InputManager implements CarInputProvider {
   private controlMode: ControlMode;
   private transmissionMode: TransmissionMode;
   private steerSensitivity: number;
+  private keyBindings: KeyBindings;
 
   private steerOffset = 0;
   private lastSteerTime = 0;
@@ -68,6 +75,7 @@ export class InputManager implements CarInputProvider {
     this.controlMode = saved.controlMode;
     this.transmissionMode = saved.transmissionMode;
     this.steerSensitivity = saved.steerSensitivity;
+    this.keyBindings = loadKeyBindings();
 
     this.bindEvents();
   }
@@ -80,6 +88,10 @@ export class InputManager implements CarInputProvider {
     });
   }
 
+  private isKeyBound(code: string): boolean {
+    return Object.values(this.keyBindings).includes(code);
+  }
+
   public getControlMode(): ControlMode {
     return this.controlMode;
   }
@@ -90,6 +102,10 @@ export class InputManager implements CarInputProvider {
 
   public getSteerSensitivity(): number {
     return this.steerSensitivity;
+  }
+
+  public getKeyBindings(): KeyBindings {
+    return { ...this.keyBindings };
   }
 
   public getCameraMode(): CameraMode {
@@ -126,6 +142,18 @@ export class InputManager implements CarInputProvider {
   public setSteerSensitivity(val: number): void {
     this.steerSensitivity = THREE.MathUtils.clamp(val, 0.4, 2.0);
     this.persistSettings();
+  }
+
+  public setKeyBindings(bindings: KeyBindings): void {
+    saveKeyBindings(bindings);
+    this.keyBindings = loadKeyBindings();
+    this.clearInputs();
+  }
+
+  public resetKeyBindings(): KeyBindings {
+    this.keyBindings = resetStoredKeyBindings();
+    this.clearInputs();
+    return { ...this.keyBindings };
   }
 
   public releasePointerLock(): void {
@@ -187,18 +215,18 @@ export class InputManager implements CarInputProvider {
 
   public getInputs(): { throttle: number; brakeInput: number; handbrake: boolean } {
     const throttle =
-      this.keys['KeyW'] ||
-      (this.controlMode === 'keyboard' && this.keys['ArrowUp']) ||
+      this.keys[this.keyBindings.throttle] ||
+      (this.controlMode === 'keyboard' && !this.isKeyBound('ArrowUp') && this.keys['ArrowUp']) ||
       (this.controlMode === 'mouse' && this.mouseLeft)
         ? 1
         : 0;
     const brakeInput =
-      this.keys['KeyS'] ||
-      (this.controlMode === 'keyboard' && this.keys['ArrowDown']) ||
+      this.keys[this.keyBindings.brake] ||
+      (this.controlMode === 'keyboard' && !this.isKeyBound('ArrowDown') && this.keys['ArrowDown']) ||
       (this.controlMode === 'mouse' && this.mouseRight)
         ? 1
         : 0;
-    const handbrake = !!this.keys['Space'];
+    const handbrake = !!this.keys[this.keyBindings.handbrake];
     return { throttle, brakeInput, handbrake };
   }
 
@@ -213,8 +241,12 @@ export class InputManager implements CarInputProvider {
         this.steerOffset -= Math.sign(this.steerOffset) * drop;
       }
     } else {
-      const kbRight = this.keys['KeyD'] || this.keys['ArrowRight'];
-      const kbLeft = this.keys['KeyA'] || this.keys['ArrowLeft'];
+      const kbRight =
+        this.keys[this.keyBindings.steerRight] ||
+        (!this.isKeyBound('ArrowRight') && this.keys['ArrowRight']);
+      const kbLeft =
+        this.keys[this.keyBindings.steerLeft] ||
+        (!this.isKeyBound('ArrowLeft') && this.keys['ArrowLeft']);
       const kbInput = (kbRight ? 1 : 0) - (kbLeft ? 1 : 0);
       const rampRate = (MAX_STEER_RANGE / 0.25) * this.steerSensitivity;
       if (kbInput !== 0) {
@@ -253,7 +285,6 @@ export class InputManager implements CarInputProvider {
     const car = overrideTarget || this.options.getCar();
     car.updateMatrixWorld();
 
-    // Always use third-person chase cam when spectating another racer
     const activeCamMode: CameraMode = overrideTarget ? 0 : this.camMode;
 
     if (activeCamMode === 0) {
@@ -429,30 +460,34 @@ export class InputManager implements CarInputProvider {
       return;
     }
 
-    const isDrivingKey = [
-      'Space',
-      'ShiftLeft',
-      'ShiftRight',
-      'ControlLeft',
-      'ControlRight',
-      'ArrowUp',
-      'ArrowDown',
-      'ArrowLeft',
-      'ArrowRight',
-      'KeyW',
-      'KeyA',
-      'KeyS',
-      'KeyD',
-      'KeyE',
-      'KeyQ',
-      'KeyR',
-      'KeyV',
-      'KeyC',
-      'KeyL',
-    ].includes(e.code);
+    const bound = this.isKeyBound(e.code);
+    const isDrivingKey =
+      bound ||
+      [
+        'Space',
+        'ShiftLeft',
+        'ShiftRight',
+        'ControlLeft',
+        'ControlRight',
+        'ArrowUp',
+        'ArrowDown',
+        'ArrowLeft',
+        'ArrowRight',
+        'KeyW',
+        'KeyA',
+        'KeyS',
+        'KeyD',
+        'KeyE',
+        'KeyQ',
+        'KeyR',
+        'KeyV',
+        'KeyC',
+        'KeyL',
+      ].includes(e.code);
 
     if (isDrivingKey && !e.metaKey) {
       if (
+        bound ||
         [
           'Space',
           'ShiftLeft',
@@ -473,17 +508,23 @@ export class InputManager implements CarInputProvider {
     this.keys[e.code] = true;
     if (e.repeat) return;
 
-    if (e.code === 'KeyC') {
-      this.steerOffset = 0;
-    } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyE') {
-      if (this.transmissionMode === 'manual') this.options.onShiftUp();
-    } else if (e.code === 'ControlLeft' || e.code === 'ControlRight' || e.code === 'KeyQ') {
-      if (this.transmissionMode === 'manual') this.options.onShiftDown();
-    } else if (e.code === 'KeyV') {
+    if (e.code === this.keyBindings.camera) {
       this.cycleCameraMode();
-    } else if (e.code === 'KeyR') {
+    } else if (e.code === this.keyBindings.resetCar) {
       this.options.onResetCar();
-    } else if (e.code === 'KeyL') {
+    } else if (
+      e.code === this.keyBindings.shiftUp ||
+      (!bound && (e.code === 'ShiftRight' || e.code === 'KeyE'))
+    ) {
+      if (this.transmissionMode === 'manual') this.options.onShiftUp();
+    } else if (
+      e.code === this.keyBindings.shiftDown ||
+      (!bound && (e.code === 'ControlRight' || e.code === 'KeyQ'))
+    ) {
+      if (this.transmissionMode === 'manual') this.options.onShiftDown();
+    } else if (e.code === 'KeyC' && !bound) {
+      this.steerOffset = 0;
+    } else if (e.code === 'KeyL' && !bound) {
       this.options.onToggleLeaderboard?.();
     }
   };
