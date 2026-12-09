@@ -7,6 +7,7 @@ import {
   GameSettings,
   KeyBindings,
   LeaderboardEntry,
+  MapId,
   RoomInfo,
   SpectateTarget,
   TelemetryData,
@@ -150,6 +151,7 @@ export function App() {
     name: string;
     roomId: string;
     mode: 'FREE_ROAM' | 'RACE';
+    mapId?: MapId;
   }) => {
     setJoinError('');
     engineRef.current?.joinOrCreateRoom(payload);
@@ -217,10 +219,8 @@ export function App() {
 
   return (
     <div className="rally-viewport-root">
-      {/* Isolated WebGL canvas mount */}
       <div ref={canvasMountRef} className="rally-canvas-mount" />
 
-      {/* Main Menu (Login & Mode Select) */}
       <MainMenu
         isOpen={appState === 'MENU'}
         isLoading={joinLoading}
@@ -229,7 +229,6 @@ export function App() {
         onOpenSettings={handleOpenSettings}
       />
 
-      {/* Lobby Modal (RACE mode waiting room) */}
       <LobbyModal
         isOpen={appState === 'LOBBY'}
         roomInfo={roomInfo}
@@ -237,7 +236,6 @@ export function App() {
         onLeaveRoom={() => engineRef.current?.leaveRoom()}
       />
 
-      {/* Countdown 3-2-1-GO */}
       {countdown !== null && (
         <div className="countdown-overlay" aria-live="assertive">
           <div className={`countdown-text ${countdown === 'GO' ? 'go' : ''}`}>
@@ -246,7 +244,6 @@ export function App() {
         </div>
       )}
 
-      {/* Toast Activity Feed */}
       {isInGameOrLobby && toasts.length > 0 && (
         <div className="toast-container" aria-live="polite">
           {toasts.map((t) => (
@@ -257,7 +254,6 @@ export function App() {
         </div>
       )}
 
-      {/* In-Game HUD */}
       <GameHUD
         visible={showHUD}
         isGarageOpen={garageOpen}
@@ -273,7 +269,6 @@ export function App() {
         onLeaveRoom={() => engineRef.current?.leaveRoom()}
       />
 
-      {/* Live Room Standings / Leaderboard */}
       <Leaderboard
         visible={showLeaderboard}
         collapsed={leaderboardCollapsed}
@@ -286,7 +281,6 @@ export function App() {
         onSelectSpectate={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
       />
 
-      {/* Spectate Bar */}
       <SpectateBar
         visible={isPlayingActive && !garageOpen}
         targets={spectateTargets}
@@ -295,7 +289,6 @@ export function App() {
         onSelectTarget={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
       />
 
-      {/* Garage Modal */}
       <GarageModal
         isOpen={garageOpen}
         tuning={tuning}
@@ -304,7 +297,6 @@ export function App() {
         onClose={() => engineRef.current?.setGarageOpen(false)}
       />
 
-      {/* Settings Modal */}
       <SettingsModal
         isOpen={settingsOpen}
         settings={settings}
@@ -320,7 +312,6 @@ export function App() {
         onClose={handleCloseSettings}
       />
 
-      {/* Admin Cheat Modal */}
       <AdminModal
         adminState={adminState}
         onUpdateAdminState={handleUpdateAdmin}

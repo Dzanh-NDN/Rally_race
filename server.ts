@@ -11,7 +11,9 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS_PER_ROOM = 5;
-const DEFAULT_MAP_ID = 'mountain_pass';
+type MapId = 'mountain' | 'circuit' | 'drag';
+const VALID_MAP_IDS = new Set<MapId>(['mountain', 'circuit', 'drag']);
+const DEFAULT_MAP_ID: MapId = 'mountain';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'rally_admin_2026';
 
 interface ServerPlayerData {
@@ -37,7 +39,7 @@ interface ServerPlayerData {
 interface RoomState {
   id: string;
   mode: 'FREE_ROAM' | 'RACE';
-  mapId: string;
+  mapId: MapId;
   status: 'FREE_ROAM' | 'WAITING' | 'RACING';
   hostId: string;
   players: Map<string, ServerPlayerData>;
@@ -47,7 +49,7 @@ interface LobbyRoomSummary {
   roomId: string;
   hostName: string;
   mode: 'FREE_ROAM' | 'RACE';
-  mapId: string;
+  mapId: MapId;
   playerCount: number;
   maxPlayers: number;
   status: 'WAITING' | 'RACING';
@@ -71,13 +73,23 @@ function sanitizeRoomId(rawRoom: unknown): string {
     .slice(0, 12);
 }
 
-function sanitizeMapId(rawMap: unknown): string {
+function sanitizeMapId(rawMap: unknown): MapId {
   const cleaned = String(rawMap || '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, '')
     .slice(0, 32);
-  return cleaned || DEFAULT_MAP_ID;
+  if (cleaned === 'mountain_pass') return 'mountain';
+  if (VALID_MAP_IDS.has(cleaned as MapId)) {
+    return cleaned as MapId;
+  }
+  return DEFAULT_MAP_ID;
+}
+
+function getDefaultSpawnForMap(mapId: MapId): { x: number; y: number; z: number } {
+  if (mapId === 'circuit') return { x: 0, y: 0.04, z: -25 };
+  if (mapId === 'drag') return { x: 0, y: 0.04, z: -12 };
+  return { x: 0, y: 0.04, z: -40 };
 }
 
 const rooms = new Map<string, RoomState>();
@@ -172,7 +184,7 @@ async function startServer(): Promise<void> {
   app.get('/api/health', (_req, res) => {
     const roomStats: Record<
       string,
-      { players: number; mode: string; mapId: string; status: string }
+      { players: number; mode: string; mapId: MapId; status: string }
     > = {};
     let totalPlayers = 0;
     for (const [roomId, room] of rooms.entries()) {
@@ -277,7 +289,7 @@ async function startServer(): Promise<void> {
             room = {
               id: newId,
               mode: 'FREE_ROAM',
-              mapId: DEFAULT_MAP_ID,
+              mapId: sanitizeMapId(payload.mapId),
               status: 'FREE_ROAM',
               hostId: socket.id,
               players: new Map(),
@@ -288,14 +300,15 @@ async function startServer(): Promise<void> {
         }
       }
 
+      const spawn = getDefaultSpawnForMap(room.mapId);
       const playerData: ServerPlayerData = {
         id: socket.id,
         name: playerName,
         roomId: room.id,
         slot: null,
-        x: 0,
-        y: 0.04,
-        z: -40,
+        x: spawn.x,
+        y: spawn.y,
+        z: spawn.z,
         qx: 0,
         qy: 0,
         qz: 0,
@@ -358,6 +371,7 @@ async function startServer(): Promise<void> {
 
       io.to(roomId).emit('race_starting', {
         roomId,
+        mapId: room.mapId,
         slots,
         countdownSec: 3,
       });

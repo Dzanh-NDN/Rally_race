@@ -80,6 +80,7 @@ export interface CarNetworkState {
 export interface CarController {
   car: THREE.Group;
   state: CarState;
+  setWorld: (nextWorld: WorldInstance) => void;
   applyTuning: (config?: Partial<CarTuningConfig>) => void;
   getTuning: () => CarTuningConfig;
   resetCar: (uPos?: number) => void;
@@ -484,8 +485,7 @@ function getEngineTorqueFactor(curRpm: number, curGear: number, vFwd: number): n
 }
 
 export function createCar(scene: THREE.Scene, world: WorldInstance): CarController {
-  const { curve, obstacles, knockableProps = [], knockProp, updateKnockableProps, getSurfaceInfo } =
-    world;
+  let activeWorld = world;
   const {
     car,
     chassis,
@@ -628,8 +628,8 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
   };
 
   function resetCar(uPos = 0): void {
-    const cp = curve.getPointAt(uPos);
-    const ct = curve.getTangentAt(uPos);
+    const cp = activeWorld.curve.getPointAt(uPos);
+    const ct = activeWorld.curve.getTangentAt(uPos);
     car.position.set(cp.x, cp.y + 0.04, cp.z);
     car.rotation.set(-Math.asin(THREE.MathUtils.clamp(ct.y, -0.9, 0.9)), Math.atan2(ct.x, ct.z), 0);
     vx = 0;
@@ -648,6 +648,19 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     joltY = 0;
     chassis.position.set(0, tuning.rideHeight, 0);
     chassis.rotation.set(0, 0, 0);
+  }
+
+  function setWorld(nextWorld: WorldInstance): void {
+    activeWorld = nextWorld;
+    for (let i = 0; i < SKID_COUNT; i++) {
+      dummy.scale.set(0, 0, 0);
+      dummy.updateMatrix();
+      skidMesh.setMatrixAt(i, dummy.matrix);
+    }
+    skidMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < DUST_COUNT; i++) {
+      dustPool[i].life = 0;
+    }
   }
 
   resetCar(0);
@@ -680,12 +693,13 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     dt: number
   ): boolean {
     let inSoftFoliage = false;
+    const { knockableProps, knockProp, obstacles } = activeWorld;
 
     for (let iter = 0; iter < 2; iter++) {
       const cx = car.position.x;
       const cz = car.position.z;
 
-      if (iter === 0) {
+      if (iter === 0 && knockableProps.length) {
         for (let i = 0; i < knockableProps.length; i++) {
           const prop = knockableProps[i];
           if (prop.knocked) continue;
@@ -774,8 +788,14 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
           const tz = nx;
           const vt = vx * tx + vz * tz;
           const bounce =
-            impactSpeed > 2.2 ? Math.min(3.2, impactSpeed * (0.2 - align * 0.06)) : 0;
-          const tangentDamp = 1 - (0.3 + 0.45 * align);
+            obs.type === 'barrier'
+              ? impactSpeed > 1.8
+                ? Math.min(2.2, impactSpeed * 0.14)
+                : 0
+              : impactSpeed > 2.2
+                ? Math.min(3.2, impactSpeed * (0.2 - align * 0.06))
+                : 0;
+          const tangentDamp = obs.type === 'barrier' ? 1 - (0.08 + 0.25 * align) : 1 - (0.3 + 0.45 * align);
           vx = nx * bounce + tx * (vt * tangentDamp);
           vz = nz * bounce + tz * (vt * tangentDamp);
 
@@ -810,7 +830,7 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     const noclip = Boolean(admin?.noclip);
     const lowGrav = Boolean(admin?.lowGravity);
 
-    const centerSurf = getSurfaceInfo(car.position.x, car.position.z);
+    const centerSurf = activeWorld.getSurfaceInfo(car.position.x, car.position.z);
     const { throttle, brakeInput, handbrake } = controls.getInputs();
     const transMode = controls.getTransmissionMode ? controls.getTransmissionMode() : 'manual';
 
@@ -828,10 +848,10 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     const vFwd0 = vx * fx + vz * fz;
     const vLat0 = vx * rx + vz * rz;
 
-    const hF0 = getSurfaceInfo(car.position.x + fx * 1.3, car.position.z + fz * 1.3).y;
-    const hR0 = getSurfaceInfo(car.position.x - fx * 1.3, car.position.z - fz * 1.3).y;
-    const hL0 = getSurfaceInfo(car.position.x - rx * 1.0, car.position.z - rz * 1.0).y;
-    const hRight0 = getSurfaceInfo(car.position.x + rx * 1.0, car.position.z + rz * 1.0).y;
+    const hF0 = activeWorld.getSurfaceInfo(car.position.x + fx * 1.3, car.position.z + fz * 1.3).y;
+    const hR0 = activeWorld.getSurfaceInfo(car.position.x - fx * 1.3, car.position.z - fz * 1.3).y;
+    const hL0 = activeWorld.getSurfaceInfo(car.position.x - rx * 1.0, car.position.z - rz * 1.0).y;
+    const hRight0 = activeWorld.getSurfaceInfo(car.position.x + rx * 1.0, car.position.z + rz * 1.0).y;
 
     const dF = (hF0 - hR0) / 2.6;
     const dR = (hRight0 - hL0) / 2.0;
@@ -1003,11 +1023,13 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     const offroadDrag = 1.2 + 4.2 * Math.min(1, Math.abs(vFwd) / 8);
     const baseRolling = wasAirborne
       ? 0.08
-      : centerSurf.surface === 'Ngoài đường'
-        ? isTooSteep
-          ? 1.2
-          : offroadDrag
-        : 0.7;
+      : centerSurf.drag !== undefined
+        ? centerSurf.drag
+        : centerSurf.surface === 'Ngoài đường'
+          ? isTooSteep
+            ? 1.2
+            : offroadDrag
+          : 0.7;
     const rollingDrag = baseRolling + (0.0014 * vFwd * Math.abs(vFwd)) / speedMult;
     vFwd -= Math.sign(vFwd) * Math.min(Math.abs(vFwd), rollingDrag * dt);
 
@@ -1015,7 +1037,8 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
       vLat += -slopeGravity * dR * ny * dt;
     }
 
-    let latGrip = (centerSurf.surface === 'Ngoài đường' ? 5.2 : 8.8) * tuning.tireGrip;
+    const surfaceGrip = centerSurf.grip ?? 1.0;
+    let latGrip = (centerSurf.surface === 'Ngoài đường' ? 5.2 : 8.8) * surfaceGrip * tuning.tireGrip;
     if (tuning.rearWing) {
       latGrip += Math.min(2.4, Math.abs(vFwd) * 0.055);
     }
@@ -1032,16 +1055,16 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     car.position.z += vz * cosPitch * dt;
 
     const inFoliage = noclip ? false : resolveObstacleCollisions(fx, fz, rx, rz, centerSurf.y, dt);
-    if (updateKnockableProps) updateKnockableProps(dt);
+    if (activeWorld.updateKnockableProps) activeWorld.updateKnockableProps(dt);
 
     vFwd = vx * fx + vz * fz;
     vLat = vx * rx + vz * rz;
     prevVFwd = vFwd;
 
-    const hF = getSurfaceInfo(car.position.x + fx * 1.3, car.position.z + fz * 1.3).y;
-    const hR = getSurfaceInfo(car.position.x - fx * 1.3, car.position.z - fz * 1.3).y;
-    const hLeft = getSurfaceInfo(car.position.x - rx * 1.0, car.position.z - rz * 1.0).y;
-    const hRight = getSurfaceInfo(car.position.x + rx * 1.0, car.position.z + rz * 1.0).y;
+    const hF = activeWorld.getSurfaceInfo(car.position.x + fx * 1.3, car.position.z + fz * 1.3).y;
+    const hR = activeWorld.getSurfaceInfo(car.position.x - fx * 1.3, car.position.z - fz * 1.3).y;
+    const hLeft = activeWorld.getSurfaceInfo(car.position.x - rx * 1.0, car.position.z - rz * 1.0).y;
+    const hRight = activeWorld.getSurfaceInfo(car.position.x + rx * 1.0, car.position.z + rz * 1.0).y;
     const targetY = (hF + hR + hLeft + hRight) * 0.25;
     const targetPitch = -Math.atan2(hF - hR, 2.6);
     const targetRoll = Math.atan2(hLeft - hRight, 2.0);
@@ -1207,6 +1230,7 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
   return {
     car,
     state,
+    setWorld,
     applyTuning,
     getTuning: () => ({ ...tuning }),
     resetCar,

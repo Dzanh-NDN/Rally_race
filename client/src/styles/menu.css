@@ -28,7 +28,7 @@
 }
 
 .menu-panel.menu-panel-wide {
-  width: 580px;
+  width: 620px;
 }
 
 @keyframes panelPopIn {
@@ -478,6 +478,94 @@
   font-size: 11px;
   color: #cbbba8;
   line-height: 1.38;
+}
+
+.map-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.map-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 10px 9px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.map-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.map-card.active {
+  border-color: #ffb74d;
+  background: rgba(255, 183, 77, 0.13);
+}
+
+.map-card input[type='radio'] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.map-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.map-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #d7ccc8;
+}
+
+.map-card.active .map-card-icon {
+  color: #ffb74d;
+}
+
+.map-card-tag {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: #bcaaa4;
+}
+
+.map-card.active .map-card-tag {
+  color: #ffcc80;
+}
+
+.map-card-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #fff;
+  margin-bottom: 3px;
+}
+
+.map-card.active .map-card-title {
+  color: #ffcc80;
+}
+
+.map-card-desc {
+  font-size: 10.5px;
+  color: #cbbba8;
+  line-height: 1.35;
+}
+
+@media (max-width: 600px) {
+  .map-grid,
+  .mode-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .login-error {

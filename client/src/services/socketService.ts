@@ -3,6 +3,8 @@ import { io, Socket } from 'socket.io-client';
 import {
   CarTuningConfig,
   LobbyRoomSummary,
+  MapId,
+  normalizeMapId,
   PlayerState,
   RoomInfo,
   RoomMode,
@@ -138,7 +140,7 @@ export class SocketService {
   private myPlayerId: string | null = null;
   private currentRoomId: string | null = null;
   private currentMode: RoomMode = 'FREE_ROAM';
-  private currentMapId = 'mountain_pass';
+  private currentMapId: MapId = 'mountain';
   private currentStatus: RoomStatus = 'FREE_ROAM';
   private currentHostId: string | null = null;
   private roomPlayersData: Record<string, PlayerState> = {};
@@ -182,6 +184,10 @@ export class SocketService {
       pendingLobbyRequest = false;
       this.requestRooms();
     }
+  }
+
+  public setWorld(world: WorldInstance): void {
+    this.world = world;
   }
 
   private emitRoomUpdated(): void {
@@ -331,7 +337,7 @@ export class SocketService {
       this.myPlayerId = payload.playerId || s.id || null;
       this.currentRoomId = payload.roomId;
       this.currentMode = payload.mode === 'RACE' ? 'RACE' : 'FREE_ROAM';
-      this.currentMapId = payload.mapId || 'mountain_pass';
+      this.currentMapId = normalizeMapId(payload.mapId);
       this.currentStatus = payload.status || 'FREE_ROAM';
       this.currentHostId = payload.hostId || this.myPlayerId;
       this.roomPlayersData = { ...(payload.players || {}) };
@@ -551,7 +557,7 @@ export class SocketService {
     name: string;
     roomId: string;
     mode?: RoomMode;
-    mapId?: string;
+    mapId?: MapId;
     carConfig: CarTuningConfig;
   }): void {
     const s = this.ensureSocket();

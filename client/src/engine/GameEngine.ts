@@ -7,6 +7,8 @@ import {
   GameSettings,
   KeyBindings,
   LeaderboardEntry,
+  MapId,
+  normalizeMapId,
   PlayerState,
   RoomInfo,
   RoomMode,
@@ -70,8 +72,10 @@ export class GameEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private renderer: THREE.WebGLRenderer;
+  private hemiLight: THREE.HemisphereLight;
   private sun: THREE.DirectionalLight;
   private world: WorldInstance;
+  private currentMapId: MapId = 'mountain';
   private carCtrl: CarController;
   private sound: SoundSynth;
   private inputManager: InputManager;
@@ -135,7 +139,8 @@ export class GameEngine {
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    this.scene.add(new THREE.HemisphereLight(0xdaf0ff, 0x4b6b38, 0.65));
+    this.hemiLight = new THREE.HemisphereLight(0xdaf0ff, 0x4b6b38, 0.65);
+    this.scene.add(this.hemiLight);
     this.sun = new THREE.DirectionalLight(0xfff1d0, 1.05);
     this.sun.castShadow = !this.isSoftwareGl;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -149,7 +154,8 @@ export class GameEngine {
     });
     this.scene.add(this.sun, this.sun.target);
 
-    this.world = createWorld(this.scene);
+    this.world = createWorld(this.scene, this.currentMapId);
+    this.applyMapAtmosphere(this.currentMapId);
     this.carCtrl = createCar(this.scene, this.world);
     this.sound = new SoundSynth();
     this.clock = new THREE.Clock();
@@ -174,7 +180,7 @@ export class GameEngine {
       canvas: this.renderer.domElement,
       camera: this.camera,
       getCar: () => this.carCtrl.car,
-      getSurfaceInfo: this.world.getSurfaceInfo,
+      getSurfaceInfo: (x, z) => this.world.getSurfaceInfo(x, z),
       isControlLocked: () => this.phase !== 'racing' || this.spectateTargetId !== null,
       isGarageOpen: () => this.garageOpen,
       isSettingsOpen: () => this.settingsOpen,
@@ -210,18 +216,30 @@ export class GameEngine {
     });
 
     this.socketService = new SocketService(this.scene, this.world, {
-      onRoomJoined: ({ roomId, mode, status, hostId, myId, playerName, players }) => {
+      onRoomJoined: ({ roomId, mode, mapId, status, hostId, myId, playerName, players }) => {
         this.callbacks.onJoinLoadingChange?.(false);
         this.callbacks.onClearToasts?.();
         this.resetRaceLapState();
         this.spectateTargetId = null;
 
-        const info: RoomInfo = { roomId, mode, status, hostId, myId, players };
+        const resolvedMapId = normalizeMapId(mapId);
+        this.rebuildWorld(resolvedMapId);
+
+        const info: RoomInfo = {
+          roomId,
+          mode,
+          mapId: resolvedMapId,
+          status,
+          hostId,
+          myId,
+          players,
+        };
         this.roomInfo = info;
         this.callbacks.onRoomInfoChange?.(info);
         this.callbacks.onToast?.(`${playerName} đã vào phòng`, 'join');
 
-        this.carCtrl.resetCar(0);
+        const freeSpawn = this.world.getFreeRoamSpawn();
+        this.carCtrl.teleportTo(freeSpawn);
         if (mode === 'RACE' && status === 'WAITING') {
           this.setPhase('lobby');
         } else {
@@ -330,6 +348,50 @@ export class GameEngine {
     this.renderer.setSize(width, height);
   };
 
+  private applyMapAtmosphere(mapId: MapId): void {
+    if (mapId === 'circuit') {
+      const sky = 0xcfe3f5;
+      this.scene.background = new THREE.Color(sky);
+      this.scene.fog = new THREE.FogExp2(sky, 0.0018);
+      this.camera.far = 900;
+      this.hemiLight.color.setHex(0xe8f4ff);
+      this.hemiLight.groundColor.setHex(0x3b6a3c);
+      this.hemiLight.intensity = 0.72;
+      this.sun.color.setHex(0xfff8e6);
+      this.sun.intensity = 1.15;
+    } else if (mapId === 'drag') {
+      const sky = 0xe8d7be;
+      this.scene.background = new THREE.Color(sky);
+      this.scene.fog = new THREE.FogExp2(sky, 0.00052);
+      this.camera.far = 1800;
+      this.hemiLight.color.setHex(0xfff3de);
+      this.hemiLight.groundColor.setHex(0x9b7e56);
+      this.hemiLight.intensity = 0.72;
+      this.sun.color.setHex(0xfff4d8);
+      this.sun.intensity = 1.15;
+    } else {
+      this.scene.background = new THREE.Color(FOG_COLOR);
+      this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0046);
+      this.camera.far = 650;
+      this.hemiLight.color.setHex(0xdaf0ff);
+      this.hemiLight.groundColor.setHex(0x4b6b38);
+      this.hemiLight.intensity = 0.65;
+      this.sun.color.setHex(0xfff1d0);
+      this.sun.intensity = 1.05;
+    }
+    this.camera.updateProjectionMatrix();
+  }
+
+  private rebuildWorld(mapId: MapId): void {
+    const nextMapId = normalizeMapId(mapId);
+    this.world.dispose();
+    this.world = createWorld(this.scene, nextMapId);
+    this.currentMapId = nextMapId;
+    this.carCtrl.setWorld(this.world);
+    this.socketService.setWorld(this.world);
+    this.applyMapAtmosphere(nextMapId);
+  }
+
   private setPhase(nextPhase: ScreenPhase): void {
     this.phase = nextPhase;
     if (nextPhase !== 'racing') {
@@ -351,19 +413,21 @@ export class GameEngine {
 
   private placeCarAtGridSlot(slotIndex: number): void {
     const spawn = this.world.getGridSpawn(slotIndex);
-    this.carCtrl.resetCar(spawn.u);
-    this.carCtrl.car.position.set(spawn.x, spawn.y, spawn.z);
-    this.carCtrl.car.rotation.set(spawn.pitch, spawn.yaw, 0);
+    this.carCtrl.teleportTo(spawn);
     this.inputManager.resetSteer();
     this.inputManager.updateCamera(true, 0, this.carCtrl.state);
 
-    const offsetToStart =
-      (3.6 + Math.min(4, Math.max(0, Math.floor(slotIndex))) * 3.8) / this.world.curveLength;
     this.raceLapState.active = true;
     this.raceLapState.finished = false;
     this.raceLapState.prevU = spawn.u;
     this.raceLapState.totalProgress = 0;
-    this.raceLapState.targetProgress = 1 + offsetToStart;
+    if (this.world.isOpenTrack) {
+      this.raceLapState.targetProgress = Math.max(0.01, this.world.finishU - spawn.u);
+    } else {
+      const distToStart =
+        spawn.distToStart ?? 3.6 + Math.min(4, Math.max(0, Math.floor(slotIndex))) * 3.8;
+      this.raceLapState.targetProgress = 1 + distToStart / this.world.curveLength;
+    }
     this.raceLapState.startTimeMs = null;
     this.raceLapState.finishTimeMs = null;
   }
@@ -581,7 +645,9 @@ export class GameEngine {
           this.carCtrl.car.position.x,
           this.carCtrl.car.position.z
         );
-        const step = ((roadInfo.u - this.raceLapState.prevU + 1.5) % 1) - 0.5;
+        const step = this.world.isOpenTrack
+          ? roadInfo.u - this.raceLapState.prevU
+          : ((roadInfo.u - this.raceLapState.prevU + 1.5) % 1) - 0.5;
         this.raceLapState.totalProgress += step;
         this.raceLapState.prevU = roadInfo.u;
 
@@ -592,7 +658,12 @@ export class GameEngine {
             : null;
           justFinished = true;
           this.sound.playFinishBell();
-          this.callbacks.onToast?.('🏁 Bạn đã hoàn thành vòng đua!', 'host');
+          this.callbacks.onToast?.(
+            this.world.isOpenTrack
+              ? '🏁 Bạn đã cán đích đường đua thẳng 3000m!'
+              : '🏁 Bạn đã hoàn thành vòng đua!',
+            'host'
+          );
           this.callbacks.onRaceFinished?.();
         }
       }
@@ -691,6 +762,7 @@ export class GameEngine {
     name: string;
     roomId: string;
     mode: RoomMode;
+    mapId?: MapId;
   }): void {
     this.sound.unlock();
     this.callbacks.onJoinLoadingChange?.(true);
@@ -713,7 +785,10 @@ export class GameEngine {
     this.setSettingsOpen(false);
     this.spectateTargetId = null;
     this.inputManager.exitToMenu();
-    this.carCtrl.resetCar(0);
+    if (this.currentMapId !== 'mountain') {
+      this.rebuildWorld('mountain');
+    }
+    this.carCtrl.teleportTo(this.world.getFreeRoamSpawn());
     this.resetRaceLapState();
     this.sound.stopDrivingSounds();
     this.roomInfo = null;
@@ -931,6 +1006,7 @@ export class GameEngine {
     this.inputManager.dispose();
     this.socketService.dispose();
     this.carCtrl.dispose();
+    this.world.dispose();
     this.sound.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

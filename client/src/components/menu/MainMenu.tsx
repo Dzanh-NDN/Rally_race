@@ -1,20 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crown, KeyRound, MapPin, RefreshCw, Settings, Users } from 'lucide-react';
-import { LobbyRoomSummary, RoomAction, RoomMode } from '../../types/game.types';
+import {
+  Crown,
+  Flag,
+  Gauge,
+  KeyRound,
+  MapPin,
+  Mountain,
+  RefreshCw,
+  Settings,
+  Users,
+} from 'lucide-react';
+import {
+  LobbyRoomSummary,
+  MAP_CATALOG,
+  MapId,
+  RoomAction,
+  RoomMode,
+  getMapLabel,
+} from '../../types/game.types';
 import { requestLobbyRooms, subscribeLobbyRooms } from '../../services/socketService';
 import { loadPlayerName, savePlayerName } from '../../services/storageService';
 
 const MAX_NAME_LENGTH = 15;
-
-const MAP_LABELS: Record<string, string> = {
-  mountain_pass: 'Đèo Núi Rally',
-  forest_trail: 'Rừng Thông Đèo Dốc',
-  desert_canyon: 'Hẻm Núi Hoang Mạc',
-};
-
-function getMapName(mapId: string): string {
-  return MAP_LABELS[mapId] || mapId || 'Đèo Núi Rally';
-}
 
 function sanitizePlayerName(rawName: string): string {
   const cleaned = String(rawName || '')
@@ -34,11 +41,23 @@ function sanitizeRoomId(rawRoom: string): string {
     .slice(0, 12);
 }
 
+function renderMapIcon(mapId: MapId) {
+  if (mapId === 'circuit') return <Flag size={14} />;
+  if (mapId === 'drag') return <Gauge size={14} />;
+  return <Mountain size={14} />;
+}
+
 export interface MainMenuProps {
   isOpen: boolean;
   isLoading: boolean;
   errorMessage: string;
-  onSubmit: (payload: { action: RoomAction; name: string; roomId: string; mode: RoomMode }) => void;
+  onSubmit: (payload: {
+    action: RoomAction;
+    name: string;
+    roomId: string;
+    mode: RoomMode;
+    mapId?: MapId;
+  }) => void;
   onOpenSettings: () => void;
 }
 
@@ -54,6 +73,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [quickRoomCode, setQuickRoomCode] = useState<string>('');
   const [actionType, setActionType] = useState<RoomAction>('join');
   const [selectedMode, setSelectedMode] = useState<RoomMode>('FREE_ROAM');
+  const [selectedMapId, setSelectedMapId] = useState<MapId>('mountain');
   const [rooms, setRooms] = useState<LobbyRoomSummary[]>([]);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [localError, setLocalError] = useState<string>('');
@@ -125,6 +145,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       name: finalName,
       roomId: room.roomId,
       mode: room.mode,
+      mapId: room.mapId,
     });
   };
 
@@ -139,6 +160,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       name: finalName,
       roomId: finalRoom,
       mode: selectedMode,
+      mapId: selectedMapId,
     });
   };
 
@@ -268,7 +290,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                           <span className="room-meta-chip mode">{modeLabel}</span>
                           <span className="room-meta-chip">
                             <MapPin size={11} />
-                            <span>{getMapName(room.mapId)}</span>
+                            <span>{getMapLabel(room.mapId)}</span>
                           </span>
                           <span className="room-meta-chip tabular-nums">
                             <Users size={11} />
@@ -318,6 +340,35 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </div>
 
             <div className="login-field">
+              <label>Chọn bản đồ</label>
+              <div className="map-grid">
+                {MAP_CATALOG.map((mapItem) => {
+                  const isActive = selectedMapId === mapItem.id;
+                  return (
+                    <label
+                      key={mapItem.id}
+                      className={`map-card ${isActive ? 'active' : ''}`}
+                    >
+                      <input
+                        type="radio"
+                        name="roomMap"
+                        value={mapItem.id}
+                        checked={isActive}
+                        onChange={() => setSelectedMapId(mapItem.id)}
+                      />
+                      <div className="map-card-head">
+                        <span className="map-card-icon">{renderMapIcon(mapItem.id)}</span>
+                        <span className="map-card-tag">{mapItem.tag}</span>
+                      </div>
+                      <div className="map-card-title">{mapItem.name}</div>
+                      <div className="map-card-desc">{mapItem.shortDesc}</div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="login-field">
               <label>Chọn chế độ chơi</label>
               <div className="mode-grid">
                 <label
@@ -332,7 +383,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   />
                   <div className="race-mode-title">Chạy Tự Do</div>
                   <div className="race-mode-desc">
-                    Vào thẳng đường đèo, chạy tự do, bạn bè vào/ra bất kỳ lúc nào.
+                    Vào thẳng bản đồ đã chọn, chạy tự do, bạn bè vào/ra bất kỳ lúc nào.
                   </div>
                 </label>
 

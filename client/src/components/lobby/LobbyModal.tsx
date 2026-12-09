@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
-import { RoomInfo } from '../../types/game.types';
+import { RoomInfo, getMapLabel } from '../../types/game.types';
 
 export interface LobbyModalProps {
   isOpen: boolean;
@@ -56,6 +56,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               <span>Phòng chờ</span>
               <span aria-hidden="true">·</span>
               <span>Đua tranh hạng</span>
+              <span aria-hidden="true">·</span>
+              <span>{getMapLabel(roomInfo.mapId)}</span>
             </div>
             <h2>SẢNH XUẤT PHÁT</h2>
           </div>

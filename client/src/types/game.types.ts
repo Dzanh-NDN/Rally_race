@@ -7,6 +7,54 @@ export type LobbyRoomStatus = 'WAITING' | 'RACING';
 export type CameraMode = 0 | 1 | 2;
 export type RoomAction = 'join' | 'create';
 export type ToastType = 'join' | 'leave' | 'host';
+export type MapId = 'mountain' | 'circuit' | 'drag';
+
+export interface MapDefinition {
+  id: MapId;
+  name: string;
+  shortDesc: string;
+  tag: string;
+}
+
+export const MAP_CATALOG: MapDefinition[] = [
+  {
+    id: 'mountain',
+    name: 'Đường Đèo Núi',
+    shortDesc: 'Đèo đất dốc quanh co, đoạn gồ ghề, biển báo cua & rừng thông.',
+    tag: 'Rally Đèo',
+  },
+  {
+    id: 'circuit',
+    name: 'Trường Đua Phẳng',
+    shortDesc: 'Đường nhựa bám cao khép kín, dải lề đỏ-trắng & khán đài.',
+    tag: 'Circuit GP',
+  },
+  {
+    id: 'drag',
+    name: 'Đường Đua Thẳng',
+    shortDesc: 'Đường thẳng 3000m, 5 xe xếp ngang, cột mốc 500m & giảm tốc.',
+    tag: '3000m Drag',
+  },
+];
+
+export const MAP_LABELS: Record<string, string> = {
+  mountain: 'Đường Đèo Núi',
+  mountain_pass: 'Đường Đèo Núi',
+  circuit: 'Trường Đua Phẳng',
+  drag: 'Đường Đua Thẳng 3000m',
+};
+
+export function normalizeMapId(raw?: string | null): MapId {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'circuit') return 'circuit';
+  if (val === 'drag') return 'drag';
+  return 'mountain';
+}
+
+export function getMapLabel(mapId?: string | null): string {
+  const normalized = normalizeMapId(mapId);
+  return MAP_LABELS[normalized] || 'Đường Đèo Núi';
+}
 
 export type KeyAction =
   | 'throttle'
@@ -65,7 +113,7 @@ export interface PlayerState {
 export interface RoomInfo {
   roomId: string;
   mode: RoomMode;
-  mapId?: string;
+  mapId: MapId;
   status: RoomStatus;
   hostId: string;
   myId: string;
@@ -76,7 +124,7 @@ export interface LobbyRoomSummary {
   roomId: string;
   hostName: string;
   mode: RoomMode;
-  mapId: string;
+  mapId: MapId;
   playerCount: number;
   maxPlayers: number;
   status: LobbyRoomStatus;
@@ -133,7 +181,7 @@ export interface JoinRoomPayload {
   name: string;
   roomId: string;
   mode: RoomMode;
-  mapId?: string;
+  mapId?: MapId;
   carConfig: CarTuningConfig;
 }
 
