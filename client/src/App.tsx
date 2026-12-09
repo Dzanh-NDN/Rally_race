@@ -1,0 +1,286 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AdminState,
+  AppState,
+  CarTuningConfig,
+  ControlMode,
+  GameSettings,
+  LeaderboardEntry,
+  RoomInfo,
+  SpectateTarget,
+  TelemetryData,
+  ToastItem,
+  ToastType,
+  TransmissionMode,
+} from './types/game.types';
+import { DEFAULT_SETTINGS, DEFAULT_TUNING, loadAllGameSettings, loadGarageConfig } from './services/storageService';
+import { GameEngine, ScreenPhase } from './engine/GameEngine';
+import { MainMenu } from './components/menu/MainMenu';
+import { LobbyModal } from './components/lobby/LobbyModal';
+import { GarageModal } from './components/modals/GarageModal';
+import { SettingsModal } from './components/modals/SettingsModal';
+import { AdminModal } from './components/modals/AdminModal';
+import { GameHUD } from './components/hud/GameHUD';
+import { Leaderboard } from './components/hud/Leaderboard';
+import { SpectateBar } from './components/hud/SpectateBar';
+
+const INITIAL_TELEMETRY: TelemetryData = {
+  speedKmh: 0,
+  surfaceText: 'Đất phẳng',
+  surfaceWarn: false,
+  gear: 1,
+  gearLabel: '1',
+  rpmInt: 1000,
+  steerNorm: 0,
+  camMode: 0,
+  camName: 'Đuôi xe',
+  isPointerLocked: false,
+};
+
+const INITIAL_ADMIN: AdminState = {
+  isUnlocked: false,
+  speedMultiplier: 1,
+  noclip: false,
+  lowGravity: false,
+};
+
+function mapPhaseToAppState(phase: ScreenPhase): AppState {
+  if (phase === 'menu') return 'MENU';
+  if (phase === 'lobby') return 'LOBBY';
+  return 'PLAYING';
+}
+
+export function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+  const toastTimersRef = useRef<number[]>([]);
+
+  const [appState, setAppState] = useState<AppState>('MENU');
+  const [isCountingDown, setIsCountingDown] = useState(false);
+  const [roomInfo, setRoomInfo] = useState<RoomInfo | null>(null);
+  const [joinLoading, setJoinLoading] = useState(false);
+  const [joinError, setJoinError] = useState('');
+  const [countdown, setCountdown] = useState<number | 'GO' | null>(null);
+
+  const [garageOpen, setGarageOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tuning, setTuning] = useState<CarTuningConfig>(() => loadGarageConfig() || DEFAULT_TUNING);
+  const [settings, setSettings] = useState<GameSettings>(() => loadAllGameSettings() || DEFAULT_SETTINGS);
+  const [telemetry, setTelemetry] = useState<TelemetryData>(INITIAL_TELEMETRY);
+
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [adminState, setAdminState] = useState<AdminState>(INITIAL_ADMIN);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardCollapsed, setLeaderboardCollapsed] = useState(false);
+  const [spectateTargets, setSpectateTargets] = useState<SpectateTarget[]>([]);
+  const [activeSpectateId, setActiveSpectateId] = useState<string | null>(null);
+  const [raceFinished, setRaceFinished] = useState(false);
+
+  const pushToast = useCallback((message: string, type: ToastType = 'join') => {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-4), { id, message, type }]);
+    const timer = window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3500);
+    toastTimersRef.current.push(timer);
+  }, []);
+
+  const clearToasts = useCallback(() => {
+    toastTimersRef.current.forEach((t) => window.clearTimeout(t));
+    toastTimersRef.current = [];
+    setToasts([]);
+  }, []);
+
+  useEffect(() => {
+    const mountEl = canvasMountRef.current;
+    if (!mountEl) return;
+
+    const engine = new GameEngine(mountEl, {
+      onTelemetry: (data) => setTelemetry(data),
+      onPhaseChange: (nextPhase) => {
+        setAppState(mapPhaseToAppState(nextPhase));
+        setIsCountingDown(nextPhase === 'countdown');
+        if (nextPhase === 'menu' || nextPhase === 'lobby') {
+          setRaceFinished(false);
+        }
+      },
+      onRoomInfoChange: (info) => setRoomInfo(info),
+      onJoinError: (msg) => setJoinError(msg),
+      onJoinLoadingChange: (loading) => setJoinLoading(loading),
+      onToast: (msg, type) => pushToast(msg, type),
+      onClearToasts: () => clearToasts(),
+      onCountdownTick: (val) => setCountdown(val),
+      onGarageOpenChange: (open) => setGarageOpen(open),
+      onSettingsOpenChange: (open) => setSettingsOpen(open),
+      onSettingsValuesChange: (next) => setSettings(next),
+      onAdminAuthChange: (unlocked) => {
+        setAdminState((prev) => ({ ...prev, isUnlocked: unlocked }));
+      },
+      onLeaderboardChange: (entries) => setLeaderboard(entries),
+      onSpectateTargetsChange: (targets, activeId) => {
+        setSpectateTargets(targets);
+        setActiveSpectateId(activeId);
+      },
+      onToggleLeaderboard: () => setLeaderboardCollapsed((c) => !c),
+      onRaceFinished: () => setRaceFinished(true),
+    });
+
+    engineRef.current = engine;
+    setTuning(engine.getTuning());
+
+    return () => {
+      clearToasts();
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [clearToasts, pushToast]);
+
+  const handleJoinSubmit = (payload: {
+    action: 'join' | 'create';
+    name: string;
+    roomId: string;
+    mode: 'FREE_ROAM' | 'RACE';
+  }) => {
+    setJoinError('');
+    engineRef.current?.joinOrCreateRoom(payload);
+  };
+
+  const handleUpdateTuning = (partial: Partial<CarTuningConfig>) => {
+    if (!engineRef.current) return;
+    setTuning(engineRef.current.updateTuning(partial));
+  };
+
+  const handleResetTuning = () => {
+    if (!engineRef.current) return;
+    setTuning(engineRef.current.resetTuning(DEFAULT_TUNING));
+  };
+
+  const handleUpdateAdmin = (partial: Partial<AdminState>) => {
+    setAdminState((prev) => {
+      const next = { ...prev, ...partial };
+      engineRef.current?.updateAdminState(next);
+      return next;
+    });
+  };
+
+  const isInGameOrLobby = appState !== 'MENU';
+  const showHUD = appState === 'LOBBY' || appState === 'PLAYING';
+  const isPlayingActive = appState === 'PLAYING' && !isCountingDown;
+  const showLeaderboard =
+    isPlayingActive &&
+    !garageOpen &&
+    ((roomInfo?.mode === 'RACE' && leaderboard.length > 0) || leaderboard.length > 1);
+
+  return (
+    <div className="rally-viewport-root">
+      {/* Isolated WebGL canvas mount */}
+      <div ref={canvasMountRef} className="rally-canvas-mount" />
+
+      {/* Main Menu (Login & Mode Select) */}
+      <MainMenu
+        isOpen={appState === 'MENU'}
+        isLoading={joinLoading}
+        errorMessage={joinError}
+        onSubmit={handleJoinSubmit}
+        onOpenSettings={() => engineRef.current?.setSettingsOpen(true)}
+      />
+
+      {/* Lobby Modal (RACE mode waiting room) */}
+      <LobbyModal
+        isOpen={appState === 'LOBBY'}
+        roomInfo={roomInfo}
+        onStartRace={() => engineRef.current?.startRace()}
+        onLeaveRoom={() => engineRef.current?.leaveRoom()}
+      />
+
+      {/* Countdown 3-2-1-GO */}
+      {countdown !== null && (
+        <div className="countdown-overlay" aria-live="assertive">
+          <div className={`countdown-text ${countdown === 'GO' ? 'go' : ''}`}>
+            {countdown === 'GO' ? 'XUẤT PHÁT!' : countdown}
+          </div>
+        </div>
+      )}
+
+      {/* Toast Activity Feed */}
+      {isInGameOrLobby && toasts.length > 0 && (
+        <div className="toast-container" aria-live="polite">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast-item toast-${t.type}`}>
+              {t.message}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* In-Game HUD */}
+      <GameHUD
+        visible={showHUD}
+        isGarageOpen={garageOpen}
+        isLobbyOpen={appState === 'LOBBY'}
+        isSpectating={activeSpectateId !== null}
+        telemetry={telemetry}
+        controlMode={settings.controlMode}
+        transmissionMode={settings.transmissionMode}
+        roomInfo={roomInfo}
+        onOpenGarage={() => engineRef.current?.setGarageOpen(true)}
+        onOpenSettings={() => engineRef.current?.setSettingsOpen(true)}
+        onLeaveRoom={() => engineRef.current?.leaveRoom()}
+      />
+
+      {/* Live Room Standings / Leaderboard */}
+      <Leaderboard
+        visible={showLeaderboard}
+        collapsed={leaderboardCollapsed}
+        shiftedByAdmin={adminState.isUnlocked}
+        mode={roomInfo?.mode || 'FREE_ROAM'}
+        raceFinished={raceFinished}
+        entries={leaderboard}
+        activeSpectateId={activeSpectateId}
+        onToggleCollapse={() => setLeaderboardCollapsed((c) => !c)}
+        onSelectSpectate={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
+      />
+
+      {/* Spectate Bar */}
+      <SpectateBar
+        visible={isPlayingActive && !garageOpen}
+        targets={spectateTargets}
+        activeTargetId={activeSpectateId}
+        raceFinished={raceFinished}
+        onSelectTarget={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
+      />
+
+      {/* Garage Modal */}
+      <GarageModal
+        isOpen={garageOpen}
+        tuning={tuning}
+        onUpdateTuning={handleUpdateTuning}
+        onResetTuning={handleResetTuning}
+        onClose={() => engineRef.current?.setGarageOpen(false)}
+      />
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={settingsOpen}
+        settings={settings}
+        onChangeControlMode={(m: ControlMode) => engineRef.current?.setControlMode(m)}
+        onChangeTransmissionMode={(m: TransmissionMode) =>
+          engineRef.current?.setTransmissionMode(m)
+        }
+        onChangeSensitivity={(v: number) => engineRef.current?.setSteerSensitivity(v)}
+        onChangeVolume={(v: number) => engineRef.current?.setVolume(v)}
+        onToggleMute={() => engineRef.current?.toggleMute()}
+        onClose={() => engineRef.current?.setSettingsOpen(false)}
+      />
+
+      {/* Admin Cheat Modal */}
+      <AdminModal
+        adminState={adminState}
+        onUpdateAdminState={handleUpdateAdmin}
+        onTeleportFinish={() => engineRef.current?.teleportToFinish()}
+      />
+    </div>
+  );
+}
+
+export default App;

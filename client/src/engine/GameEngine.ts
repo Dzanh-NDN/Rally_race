@@ -1,0 +1,936 @@
+import * as THREE from 'three';
+import {
+  AdminState,
+  CameraMode,
+  CarTuningConfig,
+  ControlMode,
+  GameSettings,
+  LeaderboardEntry,
+  PlayerState,
+  RoomInfo,
+  RoomMode,
+  SpectateTarget,
+  TelemetryData,
+  ToastType,
+  TransmissionMode,
+} from '../types/game.types';
+import { loadGarageConfig, saveGarageConfig } from '../services/storageService';
+import { SocketService } from '../services/socketService';
+import { CarController, createCar } from './CarPhysics';
+import { CAM_NAMES, InputManager } from './InputManager';
+import { SoundSynth } from './SoundSynth';
+import { createWorld, WorldInstance } from './WorldBuilder';
+
+export type ScreenPhase = 'menu' | 'lobby' | 'countdown' | 'racing';
+
+export interface GameEngineCallbacks {
+  onTelemetry?: (data: TelemetryData) => void;
+  onPhaseChange?: (phase: ScreenPhase) => void;
+  onRoomInfoChange?: (info: RoomInfo | null) => void;
+  onJoinError?: (message: string) => void;
+  onJoinLoadingChange?: (loading: boolean) => void;
+  onToast?: (message: string, type: ToastType) => void;
+  onClearToasts?: () => void;
+  onCountdownTick?: (value: number | 'GO' | null) => void;
+  onGarageOpenChange?: (open: boolean) => void;
+  onSettingsOpenChange?: (open: boolean) => void;
+  onSettingsValuesChange?: (settings: GameSettings) => void;
+  onAdminAuthChange?: (unlocked: boolean, error?: string) => void;
+  onLeaderboardChange?: (entries: LeaderboardEntry[]) => void;
+  onSpectateTargetsChange?: (targets: SpectateTarget[], activeId: string | null) => void;
+  onToggleLeaderboard?: () => void;
+  onRaceFinished?: () => void;
+}
+
+const FOG_COLOR = 0xecd2ae;
+const TELEMETRY_INTERVAL_MS = 40; // ~25 Hz HUD update rate to avoid 60fps React re-renders
+const LEADERBOARD_INTERVAL_MS = 250; // 4 Hz standings sync
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const probeCanvas = document.createElement('canvas');
+    const gl = probeCanvas.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+export class GameEngine {
+  private container: HTMLElement;
+  private callbacks: GameEngineCallbacks;
+  private isSoftwareGl: boolean;
+
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private renderer: THREE.WebGLRenderer;
+  private sun: THREE.DirectionalLight;
+  private world: WorldInstance;
+  private carCtrl: CarController;
+  private sound: SoundSynth;
+  private inputManager: InputManager;
+  private socketService: SocketService;
+  private clock: THREE.Clock;
+
+  private phase: ScreenPhase = 'menu';
+  private garageOpen = false;
+  private settingsOpen = false;
+  private roomInfo: RoomInfo | null = null;
+  private spectateTargetId: string | null = null;
+  private currentTuning: CarTuningConfig;
+
+  private orbitAngle = 0.75;
+  private readonly orbitLookTarget = new THREE.Vector3();
+  private readonly orbitCamGoal = new THREE.Vector3();
+
+  private raceLapState = {
+    active: false,
+    finished: false,
+    prevU: 0,
+    totalProgress: 0,
+    targetProgress: 1,
+    startTimeMs: null as number | null,
+    finishTimeMs: null as number | null,
+  };
+
+  private countdownTimer: number | null = null;
+  private rafId = 0;
+  private softwareTimerId = 0;
+  private destroyed = false;
+
+  private lastTelemetryTime = 0;
+  private lastLeaderboardTime = 0;
+  private latestTelemetry: TelemetryData;
+
+  private resizeObserver: ResizeObserver | null = null;
+
+  constructor(container: HTMLElement, callbacks: GameEngineCallbacks = {}) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareWebGL();
+
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(FOG_COLOR);
+    this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0046);
+
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.1, 650);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setSize(width, height);
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+
+    container.appendChild(this.renderer.domElement);
+
+    // Ánh sáng
+    this.scene.add(new THREE.HemisphereLight(0xdaf0ff, 0x4b6b38, 0.65));
+    this.sun = new THREE.DirectionalLight(0xfff1d0, 1.05);
+    this.sun.castShadow = !this.isSoftwareGl;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(this.sun.shadow.camera, {
+      left: -45,
+      right: 45,
+      top: 45,
+      bottom: -45,
+      near: 1,
+      far: 220,
+    });
+    this.scene.add(this.sun, this.sun.target);
+
+    // Thế giới, Xe & Âm thanh
+    this.world = createWorld(this.scene);
+    this.carCtrl = createCar(this.scene, this.world);
+    this.sound = new SoundSynth();
+    this.clock = new THREE.Clock();
+
+    this.currentTuning = loadGarageConfig();
+    this.carCtrl.applyTuning(this.currentTuning);
+
+    this.latestTelemetry = {
+      speedKmh: 0,
+      surfaceText: 'Đất phẳng',
+      surfaceWarn: false,
+      gear: 1,
+      gearLabel: '1',
+      rpmInt: 1000,
+      steerNorm: 0,
+      camMode: 0,
+      camName: CAM_NAMES[0],
+      isPointerLocked: false,
+    };
+
+    this.inputManager = new InputManager({
+      canvas: this.renderer.domElement,
+      camera: this.camera,
+      getCar: () => this.carCtrl.car,
+      getSurfaceInfo: this.world.getSurfaceInfo,
+      isControlLocked: () => this.phase !== 'racing' || this.spectateTargetId !== null,
+      isGarageOpen: () => this.garageOpen,
+      isSettingsOpen: () => this.settingsOpen,
+      onOpenSettings: () => this.setSettingsOpen(true),
+      onCloseSettings: () => this.setSettingsOpen(false, false),
+      onToggleGarage: () => this.setGarageOpen(!this.garageOpen, false),
+      onCloseGarage: () => this.setGarageOpen(false, false),
+      onResetCar: () => this.resetCarOnTrack(),
+      onShiftUp: () => {
+        if (this.phase === 'racing' && !this.spectateTargetId) {
+          this.carCtrl.shiftUp();
+        }
+      },
+      onShiftDown: () => {
+        if (this.phase === 'racing' && !this.spectateTargetId) {
+          this.carCtrl.shiftDown();
+        }
+      },
+      onResume: () => {
+        this.clock.getDelta();
+      },
+      onCameraModeChange: (mode, name) => {
+        this.latestTelemetry = { ...this.latestTelemetry, camMode: mode, camName: name };
+        this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
+      },
+      onPointerLockChange: (locked) => {
+        this.latestTelemetry = { ...this.latestTelemetry, isPointerLocked: locked };
+        this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
+      },
+      onToggleLeaderboard: () => {
+        this.callbacks.onToggleLeaderboard?.();
+      },
+    });
+
+    this.socketService = new SocketService(this.scene, this.world, {
+      onRoomJoined: ({ roomId, mode, status, hostId, myId, playerName, players }) => {
+        this.callbacks.onJoinLoadingChange?.(false);
+        this.callbacks.onClearToasts?.();
+        this.resetRaceLapState();
+        this.spectateTargetId = null;
+
+        const info: RoomInfo = { roomId, mode, status, hostId, myId, players };
+        this.roomInfo = info;
+        this.callbacks.onRoomInfoChange?.(info);
+        this.callbacks.onToast?.(`${playerName} đã vào phòng`, 'join');
+
+        this.carCtrl.resetCar(0);
+        if (mode === 'RACE' && status === 'WAITING') {
+          this.setPhase('lobby');
+        } else {
+          this.setPhase('racing');
+          this.clock.getDelta();
+          this.inputManager.updateCamera(true, 0, this.carCtrl.state);
+        }
+        this.syncLeaderboardAndSpectate();
+      },
+      onRoomUpdated: (info) => {
+        this.roomInfo = info;
+        this.callbacks.onRoomInfoChange?.(info);
+        this.syncLeaderboardAndSpectate();
+      },
+      onPlayerJoined: ({ playerName }) => {
+        this.callbacks.onToast?.(`${playerName} đã vào phòng`, 'join');
+      },
+      onPlayerLeft: ({ playerId, playerName, newHostName }) => {
+        if (this.spectateTargetId === playerId) {
+          this.setSpectateTarget(null);
+        }
+        this.callbacks.onToast?.(`${playerName} đã rời phòng`, 'leave');
+        if (newHostName) {
+          this.callbacks.onToast?.(`👑 ${newHostName} trở thành chủ phòng mới`, 'host');
+        }
+        this.syncLeaderboardAndSpectate();
+      },
+      onRaceStarting: ({ mySlot, countdownSec }) => {
+        this.placeCarAtGridSlot(mySlot);
+        const car = this.carCtrl.car;
+        this.socketService.sendPlayerState(
+          {
+            x: car.position.x,
+            y: car.position.y,
+            z: car.position.z,
+            qx: car.quaternion.x,
+            qy: car.quaternion.y,
+            qz: car.quaternion.z,
+            qw: car.quaternion.w,
+            gear: 1,
+            speed: 0,
+            progress: 0,
+            finished: false,
+            finishTimeMs: null,
+          },
+          true
+        );
+        this.startCountdown(countdownSec);
+      },
+      onJoinError: (message) => {
+        this.callbacks.onJoinLoadingChange?.(false);
+        this.resetRaceLapState();
+        this.callbacks.onClearToasts?.();
+        this.sound.stopDrivingSounds();
+        this.roomInfo = null;
+        this.callbacks.onRoomInfoChange?.(null);
+        this.setPhase('menu');
+        this.callbacks.onJoinError?.(message);
+      },
+      onAdminAuthChange: (unlocked, error) => {
+        this.callbacks.onAdminAuthChange?.(unlocked, error);
+      },
+    });
+
+    this.inputManager.updateCamera(true, 0, this.carCtrl.state);
+    this.emitSettingsSnapshot();
+
+    window.addEventListener('pointerdown', this.unlockAudioOnce, { once: true });
+    window.addEventListener('keydown', this.unlockAudioOnce, { once: true });
+    window.addEventListener('resize', this.handleResize);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this.container);
+    }
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.startLoop();
+  }
+
+  private unlockAudioOnce = (): void => {
+    this.sound.unlock();
+  };
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.stopLoop();
+  };
+
+  private handleContextRestored = (): void => {
+    this.clock.getDelta();
+    this.startLoop();
+  };
+
+  private handleResize = (): void => {
+    if (this.destroyed) return;
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+    if (width <= 0 || height <= 0) return;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+  };
+
+  private setPhase(nextPhase: ScreenPhase): void {
+    this.phase = nextPhase;
+    if (nextPhase !== 'racing') {
+      this.inputManager.clearInputs();
+      this.inputManager.releasePointerLock();
+    }
+    this.callbacks.onPhaseChange?.(nextPhase);
+  }
+
+  private resetRaceLapState(): void {
+    this.raceLapState.active = false;
+    this.raceLapState.finished = false;
+    this.raceLapState.prevU = 0;
+    this.raceLapState.totalProgress = 0;
+    this.raceLapState.targetProgress = 1;
+    this.raceLapState.startTimeMs = null;
+    this.raceLapState.finishTimeMs = null;
+  }
+
+  private placeCarAtGridSlot(slotIndex: number): void {
+    const spawn = this.world.getGridSpawn(slotIndex);
+    this.carCtrl.resetCar(spawn.u);
+    this.carCtrl.car.position.set(spawn.x, spawn.y, spawn.z);
+    this.carCtrl.car.rotation.set(spawn.pitch, spawn.yaw, 0);
+    this.inputManager.resetSteer();
+    this.inputManager.updateCamera(true, 0, this.carCtrl.state);
+    const offsetToStart =
+      (3.6 + Math.min(4, Math.max(0, Math.floor(slotIndex))) * 3.8) / this.world.curveLength;
+    this.raceLapState.active = true;
+    this.raceLapState.finished = false;
+    this.raceLapState.prevU = spawn.u;
+    this.raceLapState.totalProgress = 0;
+    this.raceLapState.targetProgress = 1 + offsetToStart;
+    this.raceLapState.startTimeMs = null;
+    this.raceLapState.finishTimeMs = null;
+  }
+
+  private stopCountdown(): void {
+    if (this.countdownTimer !== null) {
+      window.clearTimeout(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+    this.callbacks.onCountdownTick?.(null);
+  }
+
+  private startCountdown(seconds = 3): void {
+    this.stopCountdown();
+    this.setPhase('countdown');
+    let remain = Math.max(1, Math.round(seconds));
+
+    const tick = () => {
+      if (this.destroyed) return;
+      if (remain > 0) {
+        this.sound.playCountdownBeep(false);
+        this.callbacks.onCountdownTick?.(remain);
+        remain -= 1;
+        this.countdownTimer = window.setTimeout(tick, 1000);
+      } else {
+        this.sound.playCountdownBeep(true);
+        this.callbacks.onCountdownTick?.('GO');
+        this.raceLapState.startTimeMs = performance.now();
+        this.clock.getDelta();
+        this.setPhase('racing');
+        this.countdownTimer = window.setTimeout(() => {
+          this.callbacks.onCountdownTick?.(null);
+          this.countdownTimer = null;
+        }, 750);
+      }
+    };
+
+    tick();
+  }
+
+  private updateOrbitCamera(dt: number, speed = 0.48): void {
+    this.orbitAngle += dt * speed;
+    const carPos = this.carCtrl.car.position;
+    const camX = carPos.x + Math.sin(this.orbitAngle) * 5.6;
+    const camZ = carPos.z + Math.cos(this.orbitAngle) * 5.6;
+    const groundMinY = this.world.getSurfaceInfo(camX, camZ).y + 0.9;
+    const camY = Math.max(groundMinY, carPos.y + 1.85);
+    this.orbitCamGoal.set(camX, camY, camZ);
+    this.camera.position.lerp(this.orbitCamGoal, 1 - Math.exp(-dt * 8));
+    this.orbitLookTarget.set(carPos.x, carPos.y + 0.85, carPos.z);
+    this.camera.lookAt(this.orbitLookTarget);
+    this.sun.position.set(carPos.x + 40, carPos.y + 60, carPos.z + 25);
+    this.sun.target.position.copy(carPos);
+  }
+
+  private emitSettingsSnapshot(): void {
+    const audio = this.sound.getSettings();
+    this.callbacks.onSettingsValuesChange?.({
+      controlMode: this.inputManager.getControlMode(),
+      transmissionMode: this.inputManager.getTransmissionMode(),
+      steerSensitivity: this.inputManager.getSteerSensitivity(),
+      volume: audio.volume,
+      muted: audio.muted,
+    });
+  }
+
+  private syncLeaderboardAndSpectate(): void {
+    const playersMap = this.socketService.getRoomPlayersSnapshot();
+    const myId = this.socketService.getMyPlayerId();
+    const hostId = this.socketService.getRoomHostId();
+    const entries: LeaderboardEntry[] = [];
+    const targets: SpectateTarget[] = [];
+
+    const playerList: PlayerState[] = Object.values(playersMap);
+    playerList.forEach((p) => {
+      const isMe = p.id === myId;
+      const progress = isMe
+        ? this.raceLapState.active
+          ? Math.min(1, Math.max(0, this.raceLapState.totalProgress / this.raceLapState.targetProgress))
+          : 0
+        : Math.min(1, Math.max(0, p.progress || 0));
+      const finished = isMe ? this.raceLapState.finished : Boolean(p.finished);
+      const finishTimeMs = isMe
+        ? this.raceLapState.finishTimeMs
+        : typeof p.finishTimeMs === 'number'
+          ? p.finishTimeMs
+          : null;
+      const speedKmh = isMe
+        ? this.latestTelemetry.speedKmh
+        : Math.abs(Math.round((p.speed || 0) * 3.6));
+
+      entries.push({
+        id: p.id,
+        name: p.name || 'Racer',
+        color: p.carConfig?.color || '#d62828',
+        isHost: p.id === hostId,
+        isMe,
+        speedKmh,
+        progress,
+        finished,
+        finishTimeMs,
+        rank: 0,
+      });
+
+      if (!isMe) {
+        targets.push({
+          id: p.id,
+          name: p.name || 'Racer',
+          color: p.carConfig?.color || '#d62828',
+          speedKmh,
+        });
+      }
+    });
+
+    entries.sort((a, b) => {
+      if (a.finished !== b.finished) return a.finished ? -1 : 1;
+      if (a.finished && b.finished) {
+        const ta = a.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
+        const tb = b.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
+        if (ta !== tb) return ta - tb;
+      }
+      if (Math.abs(b.progress - a.progress) > 0.0001) return b.progress - a.progress;
+      return b.speedKmh - a.speedKmh;
+    });
+
+    entries.forEach((e, idx) => {
+      e.rank = idx + 1;
+    });
+
+    this.callbacks.onLeaderboardChange?.(entries);
+    this.callbacks.onSpectateTargetsChange?.(targets, this.spectateTargetId);
+  }
+
+  private stepFrame = (): void => {
+    if (this.destroyed) return;
+
+    const rawDt = this.clock.getDelta();
+    const dt = Math.min(rawDt, 0.05);
+
+    if (this.phase === 'menu' || this.phase === 'lobby') {
+      this.updateOrbitCamera(dt, 0.25);
+      this.sound.stopDrivingSounds();
+    } else if (this.phase === 'countdown') {
+      this.inputManager.updateCamera(false, dt, this.carCtrl.state);
+      this.sun.position.set(
+        this.carCtrl.car.position.x + 40,
+        this.carCtrl.car.position.y + 60,
+        this.carCtrl.car.position.z + 25
+      );
+      this.sun.target.position.copy(this.carCtrl.car.position);
+      this.sound.updateEngine({ rpm: 1000, speedKmh: 0, throttle: 0, active: true });
+      this.sound.updateScreech({ active: false });
+    } else if (this.garageOpen || this.settingsOpen) {
+      if (this.garageOpen) {
+        this.updateOrbitCamera(dt, 0.48);
+      }
+      this.sound.stopDrivingSounds();
+    } else if (this.spectateTargetId) {
+      const targetMesh = this.socketService.getRemotePlayerMesh(this.spectateTargetId);
+      if (targetMesh) {
+        this.inputManager.updateCamera(false, dt, null, targetMesh);
+        this.sun.position.set(
+          targetMesh.position.x + 40,
+          targetMesh.position.y + 60,
+          targetMesh.position.z + 25
+        );
+        this.sun.target.position.copy(targetMesh.position);
+      } else {
+        this.setSpectateTarget(null);
+      }
+      this.sound.stopDrivingSounds();
+    } else {
+      const hud = this.carCtrl.update(dt, this.inputManager);
+      const inputs = this.inputManager.getInputs();
+      this.inputManager.updateCamera(false, dt, this.carCtrl.state);
+      this.sun.position.set(
+        this.carCtrl.car.position.x + 40,
+        this.carCtrl.car.position.y + 60,
+        this.carCtrl.car.position.z + 25
+      );
+      this.sun.target.position.copy(this.carCtrl.car.position);
+
+      this.latestTelemetry = {
+        ...hud,
+        camMode: this.inputManager.getCameraMode(),
+        camName: this.inputManager.getCameraName(),
+        isPointerLocked: this.inputManager.isPointerLocked(),
+      };
+
+      const now = performance.now();
+      if (now - this.lastTelemetryTime >= TELEMETRY_INTERVAL_MS) {
+        this.lastTelemetryTime = now;
+        this.callbacks.onTelemetry?.(this.latestTelemetry);
+      }
+
+      this.sound.updateEngine({
+        rpm: hud.rpmInt,
+        speedKmh: hud.speedKmh,
+        throttle: inputs.throttle,
+        active: true,
+      });
+      this.sound.updateScreech({
+        speedKmh: hud.speedKmh,
+        isDrifting: hud.surfaceText === 'Trượt (Drift)',
+        isBraking: inputs.brakeInput > 0 || inputs.handbrake,
+        steerNorm: hud.steerNorm,
+        surfaceText: hud.surfaceText,
+        active: true,
+      });
+
+      let justFinished = false;
+      if (this.raceLapState.active && !this.raceLapState.finished) {
+        const roadInfo = this.world.getClosestRoadInfo(
+          this.carCtrl.car.position.x,
+          this.carCtrl.car.position.z
+        );
+        const step = ((roadInfo.u - this.raceLapState.prevU + 1.5) % 1) - 0.5;
+        this.raceLapState.totalProgress += step;
+        this.raceLapState.prevU = roadInfo.u;
+        if (this.raceLapState.totalProgress >= this.raceLapState.targetProgress) {
+          this.raceLapState.finished = true;
+          this.raceLapState.finishTimeMs = this.raceLapState.startTimeMs
+            ? Math.max(0, Math.round(performance.now() - this.raceLapState.startTimeMs))
+            : null;
+          justFinished = true;
+          this.sound.playFinishBell();
+          this.callbacks.onToast?.('🏁 Bạn đã hoàn thành vòng đua!', 'host');
+          this.callbacks.onRaceFinished?.();
+        }
+      }
+
+      if (this.socketService.isConnected()) {
+        const car = this.carCtrl.car;
+        const netState = this.carCtrl.getNetworkState();
+        const lapProgress = this.raceLapState.active
+          ? Math.min(1, Math.max(0, this.raceLapState.totalProgress / this.raceLapState.targetProgress))
+          : 0;
+        this.socketService.sendPlayerState(
+          {
+            x: car.position.x,
+            y: car.position.y,
+            z: car.position.z,
+            qx: car.quaternion.x,
+            qy: car.quaternion.y,
+            qz: car.quaternion.z,
+            qw: car.quaternion.w,
+            gear: netState.gear,
+            speed: netState.speed,
+            progress: lapProgress,
+            finished: this.raceLapState.finished,
+            finishTimeMs: this.raceLapState.finishTimeMs,
+          },
+          justFinished
+        );
+      }
+      if (justFinished) {
+        this.syncLeaderboardAndSpectate();
+      }
+    }
+
+    this.socketService.update(dt);
+
+    const nowMs = performance.now();
+    if (this.roomInfo && nowMs - this.lastLeaderboardTime >= LEADERBOARD_INTERVAL_MS) {
+      this.lastLeaderboardTime = nowMs;
+      this.syncLeaderboardAndSpectate();
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.stepFrame);
+    } else {
+      this.rafId = window.requestAnimationFrame(this.stepFrame);
+    }
+  };
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+    if (!sync) {
+      this.softwareTimerId = window.setTimeout(cb, 80);
+      return;
+    }
+    gl.flush();
+    const poll = () => {
+      if (this.destroyed) {
+        gl.deleteSync(sync);
+        return;
+      }
+      const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.softwareTimerId = window.setTimeout(poll, 5);
+      } else {
+        gl.deleteSync(sync);
+        this.softwareTimerId = window.setTimeout(cb, 80);
+      }
+    };
+    this.softwareTimerId = window.setTimeout(poll, 5);
+  }
+
+  private startLoop(): void {
+    this.stopLoop();
+    if (this.isSoftwareGl) {
+      this.rafId = window.requestAnimationFrame(this.stepFrame);
+    } else {
+      this.rafId = window.requestAnimationFrame(this.stepFrame);
+    }
+  }
+
+  private stopLoop(): void {
+    if (this.rafId) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    if (this.softwareTimerId) {
+      window.clearTimeout(this.softwareTimerId);
+      this.softwareTimerId = 0;
+    }
+  }
+
+  // ---------- Public API for React UI ----------
+
+  public joinOrCreateRoom(params: {
+    action: 'join' | 'create';
+    name: string;
+    roomId: string;
+    mode: RoomMode;
+  }): void {
+    this.sound.unlock();
+    this.callbacks.onJoinLoadingChange?.(true);
+    this.socketService.connectAndJoin({
+      ...params,
+      carConfig: { ...this.currentTuning },
+    });
+  }
+
+  public startRace(): void {
+    this.sound.unlock();
+    this.socketService.startRace();
+  }
+
+  public leaveRoom(): void {
+    this.sound.unlock();
+    this.socketService.leaveRoom();
+    this.stopCountdown();
+    this.setGarageOpen(false);
+    this.setSettingsOpen(false);
+    this.spectateTargetId = null;
+    this.inputManager.exitToMenu();
+    this.carCtrl.resetCar(0);
+    this.resetRaceLapState();
+    this.sound.stopDrivingSounds();
+    this.roomInfo = null;
+    this.callbacks.onRoomInfoChange?.(null);
+    this.callbacks.onClearToasts?.();
+    this.callbacks.onLeaderboardChange?.([]);
+    this.callbacks.onSpectateTargetsChange?.([], null);
+
+    this.latestTelemetry = {
+      speedKmh: 0,
+      surfaceText: 'Đất phẳng',
+      surfaceWarn: false,
+      gear: 1,
+      gearLabel: '1',
+      rpmInt: 1000,
+      steerNorm: 0,
+      camMode: this.inputManager.getCameraMode(),
+      camName: this.inputManager.getCameraName(),
+      isPointerLocked: false,
+    };
+    this.callbacks.onTelemetry?.(this.latestTelemetry);
+    this.setPhase('menu');
+  }
+
+  public resetCarOnTrack(): void {
+    if (this.phase !== 'racing' || this.spectateTargetId) return;
+    const info = this.world.getClosestRoadInfo(
+      this.carCtrl.car.position.x,
+      this.carCtrl.car.position.z
+    );
+    this.carCtrl.resetCar(info.u);
+    this.inputManager.resetSteer();
+    this.inputManager.updateCamera(true, 0, this.carCtrl.state);
+  }
+
+  public setGarageOpen(open: boolean, requestLock = true): void {
+    if (this.phase !== 'racing' && open) return;
+    if (this.garageOpen === open) return;
+    this.garageOpen = open;
+    this.clock.getDelta();
+    if (open) {
+      this.inputManager.clearInputs();
+      this.inputManager.releasePointerLock();
+      this.orbitAngle = this.carCtrl.car.rotation.y + 0.75;
+      this.sound.stopDrivingSounds();
+    } else {
+      this.inputManager.updateCamera(true, 0, this.carCtrl.state);
+      if (this.socketService.isConnected()) {
+        this.socketService.sendCarConfig({ ...this.currentTuning });
+      }
+      if (requestLock) {
+        this.inputManager.requestPointerLockIfMouse();
+      }
+    }
+    this.callbacks.onGarageOpenChange?.(open);
+  }
+
+  public setSettingsOpen(open: boolean, requestLock = true): void {
+    if (this.settingsOpen === open) return;
+    this.settingsOpen = open;
+    if (open) {
+      this.inputManager.clearInputs();
+      this.inputManager.releasePointerLock();
+      this.sound.stopDrivingSounds();
+    } else {
+      this.clock.getDelta();
+      if (requestLock && this.phase === 'racing') {
+        this.inputManager.requestPointerLockIfMouse();
+      }
+    }
+    this.callbacks.onSettingsOpenChange?.(open);
+  }
+
+  public getTuning(): CarTuningConfig {
+    return { ...this.currentTuning };
+  }
+
+  public updateTuning(partial: Partial<CarTuningConfig>): CarTuningConfig {
+    this.currentTuning = { ...this.currentTuning, ...partial };
+    this.carCtrl.applyTuning(this.currentTuning);
+    saveGarageConfig(this.currentTuning);
+    return { ...this.currentTuning };
+  }
+
+  public resetTuning(defaults: CarTuningConfig): CarTuningConfig {
+    this.currentTuning = { ...defaults };
+    this.carCtrl.applyTuning(this.currentTuning);
+    saveGarageConfig(this.currentTuning);
+    return { ...this.currentTuning };
+  }
+
+  public setControlMode(mode: ControlMode): void {
+    this.inputManager.setControlMode(mode);
+    this.emitSettingsSnapshot();
+  }
+
+  public setTransmissionMode(mode: TransmissionMode): void {
+    this.inputManager.setTransmissionMode(mode);
+    this.emitSettingsSnapshot();
+  }
+
+  public setSteerSensitivity(val: number): void {
+    this.inputManager.setSteerSensitivity(val);
+    this.emitSettingsSnapshot();
+  }
+
+  public setVolume(vol: number): void {
+    this.sound.unlock();
+    this.sound.setVolume(vol);
+    if (vol > 0 && this.sound.getSettings().muted) {
+      this.sound.setMuted(false);
+    }
+    this.emitSettingsSnapshot();
+  }
+
+  public toggleMute(): void {
+    this.sound.unlock();
+    this.sound.toggleMute();
+    this.emitSettingsSnapshot();
+  }
+
+  public cycleCamera(): void {
+    this.inputManager.cycleCameraMode();
+  }
+
+  public setSpectateTarget(playerId: string | null): void {
+    this.spectateTargetId = playerId;
+    if (playerId) {
+      this.inputManager.clearInputs();
+      this.inputManager.releasePointerLock();
+      const targetMesh = this.socketService.getRemotePlayerMesh(playerId);
+      if (targetMesh) {
+        this.inputManager.updateCamera(true, 0, null, targetMesh);
+      }
+    } else {
+      this.inputManager.updateCamera(true, 0, this.carCtrl.state);
+    }
+    this.syncLeaderboardAndSpectate();
+  }
+
+  public authenticateAdmin(password: string): void {
+    this.socketService.authenticateAdmin(password);
+  }
+
+  public updateAdminState(partial: Partial<AdminState>): void {
+    if (typeof window === 'undefined' || !window.adminState) return;
+    Object.assign(window.adminState, partial);
+  }
+
+  public teleportToFinish(): void {
+    if (typeof window === 'undefined' || !window.adminState?.isUnlocked) return;
+    const finishSpawn = this.world.getFinishLineSpawn(10);
+    this.carCtrl.teleportTo(finishSpawn);
+    this.inputManager.resetSteer();
+    this.inputManager.updateCamera(true, 0, this.carCtrl.state);
+
+    if (this.raceLapState.active && !this.raceLapState.finished) {
+      this.raceLapState.prevU = finishSpawn.u;
+      this.raceLapState.totalProgress = Math.max(
+        0,
+        this.raceLapState.targetProgress - 10 / this.world.curveLength
+      );
+    }
+
+    if (this.socketService.isConnected()) {
+      const car = this.carCtrl.car;
+      const netState = this.carCtrl.getNetworkState();
+      this.socketService.sendPlayerState(
+        {
+          x: car.position.x,
+          y: car.position.y,
+          z: car.position.z,
+          qx: car.quaternion.x,
+          qy: car.quaternion.y,
+          qz: car.quaternion.z,
+          qw: car.quaternion.w,
+          gear: netState.gear,
+          speed: netState.speed,
+        },
+        true
+      );
+    }
+    this.callbacks.onToast?.('🏁 Đã dịch chuyển tới trước vạch đích!', 'host');
+  }
+
+  public getCameraName(): string {
+    return this.inputManager.getCameraName();
+  }
+
+  public getCameraMode(): CameraMode {
+    return this.inputManager.getCameraMode();
+  }
+
+  public dispose(): void {
+    this.destroyed = true;
+    this.stopCountdown();
+    this.stopLoop();
+    this.resizeObserver?.disconnect();
+    window.removeEventListener('pointerdown', this.unlockAudioOnce);
+    window.removeEventListener('keydown', this.unlockAudioOnce);
+    window.removeEventListener('resize', this.handleResize);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
+
+    this.inputManager.dispose();
+    this.socketService.dispose();
+    this.carCtrl.dispose();
+    this.sound.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

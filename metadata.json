@@ -1,0 +1,6 @@
+{
+  "name": "Đèo Núi Rally 3D",
+  "description": "Low-poly 3D multiplayer rally racing game with authentic vehicle physics, garage tuning, and real-time rooms.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
