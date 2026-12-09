@@ -1,0 +1,131 @@
+import React, { useEffect, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
+import { RoomInfo } from '../../types/game.types';
+
+export interface LobbyModalProps {
+  isOpen: boolean;
+  roomInfo: RoomInfo | null;
+  onStartRace: () => void;
+  onLeaveRoom: () => void;
+}
+
+export const LobbyModal: React.FC<LobbyModalProps> = ({
+  isOpen,
+  roomInfo,
+  onStartRace,
+  onLeaveRoom,
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const t = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(t);
+  }, [copied]);
+
+  if (!isOpen || !roomInfo) return null;
+
+  const players = Object.values(roomInfo.players || {});
+  const amHost = roomInfo.myId === roomInfo.hostId;
+  const hostPlayer = players.find((p) => p.id === roomInfo.hostId);
+  const hostName = hostPlayer?.name || 'Chủ phòng';
+
+  const handleCopy = async () => {
+    const code = roomInfo.roomId.trim();
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+    } catch {
+      setCopied(true);
+    }
+  };
+
+  return (
+    <div
+      className="menu-overlay"
+      onMouseDown={(e) => e.stopPropagation()}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Phòng chờ xuất phát"
+    >
+      <div className="menu-panel">
+        <div className="lobby-top">
+          <div>
+            <div className="login-kicker">
+              <span>Phòng chờ</span>
+              <span aria-hidden="true">·</span>
+              <span>Đua tranh hạng</span>
+            </div>
+            <h2>SẢNH XUẤT PHÁT</h2>
+          </div>
+
+          <div className="lobby-room-box">
+            <span className="lobby-room-label">MÃ PHÒNG</span>
+            <div className="lobby-room-code-row">
+              <strong className="lobby-room-code tabular-nums">{roomInfo.roomId}</strong>
+              <button type="button" className="lobby-copy-btn" onClick={handleCopy}>
+                {copied ? (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Check size={12} /> Đã chép
+                  </span>
+                ) : (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Copy size={12} /> Sao chép
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="lobby-list-header">
+          <span>Tay đua trong phòng</span>
+          <span className="lobby-count tabular-nums">{players.length}/5</span>
+        </div>
+
+        <ul className="lobby-player-list">
+          {players.map((p, idx) => {
+            const isHost = p.id === roomInfo.hostId;
+            const isMe = p.id === roomInfo.myId;
+            return (
+              <li key={p.id} className={`lobby-player-item ${isMe ? 'me' : ''}`}>
+                <div className="lobby-player-left">
+                  <span
+                    className="lobby-car-dot"
+                    style={{ background: p.carConfig?.color || '#d62828' }}
+                  />
+                  <span className="tabular-nums">
+                    {idx + 1}. {p.name || 'Racer'}
+                  </span>
+                </div>
+                <div className="lobby-badges">
+                  {isHost && <span className="tag-host">[HOST]</span>}
+                  {isHost && isMe && <span aria-hidden="true">·</span>}
+                  {isMe && <span className="tag-me">Bạn</span>}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="lobby-status-msg">
+          {amHost
+            ? 'Bạn là chủ phòng! Bấm "BẮT ĐẦU ĐUA" khi mọi người đã sẵn sàng.'
+            : `Đang chờ chủ phòng (${hostName}) bấm bắt đầu cuộc đua...`}
+        </div>
+
+        <div className="lobby-actions">
+          <button type="button" className="lobby-leave-btn" onClick={onLeaveRoom}>
+            Rời phòng
+          </button>
+          {amHost && (
+            <button type="button" className="lobby-start-btn" onClick={onStartRace}>
+              BẮT ĐẦU ĐUA
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

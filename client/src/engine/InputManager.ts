@@ -1,0 +1,519 @@
+import * as THREE from 'three';
+import { CameraMode, ControlMode, TransmissionMode } from '../types/game.types';
+import { loadControlSettings, saveControlSettings } from '../services/storageService';
+import { CarInputProvider, CarState } from './CarPhysics';
+import { SurfaceInfo } from './WorldBuilder';
+
+export const CAM_NAMES: Record<CameraMode, string> = {
+  0: 'Đuôi xe',
+  1: 'Nắp capo',
+  2: 'Buồng lái',
+};
+
+const MAX_STEER_RANGE = 450;
+const DEADZONE = 0.05;
+const UP = new THREE.Vector3(0, 1, 0);
+
+export interface InputManagerOptions {
+  canvas: HTMLCanvasElement;
+  camera: THREE.PerspectiveCamera;
+  getCar: () => THREE.Group;
+  getSurfaceInfo: (x: number, z: number) => SurfaceInfo;
+  isControlLocked: () => boolean;
+  isGarageOpen: () => boolean;
+  isSettingsOpen: () => boolean;
+  onOpenSettings: () => void;
+  onCloseSettings: () => void;
+  onToggleGarage: () => void;
+  onCloseGarage: () => void;
+  onResetCar: () => void;
+  onShiftUp: () => void;
+  onShiftDown: () => void;
+  onResume: () => void;
+  onCameraModeChange?: (mode: CameraMode, name: string) => void;
+  onPointerLockChange?: (locked: boolean) => void;
+  onToggleLeaderboard?: () => void;
+}
+
+export class InputManager implements CarInputProvider {
+  private canvas: HTMLCanvasElement;
+  private camera: THREE.PerspectiveCamera;
+  private options: InputManagerOptions;
+
+  private keys: Record<string, boolean> = {};
+  private controlMode: ControlMode;
+  private transmissionMode: TransmissionMode;
+  private steerSensitivity: number;
+
+  private steerOffset = 0;
+  private lastSteerTime = 0;
+  private mouseLeft = false;
+  private mouseRight = false;
+  private ignoreNextUnlock = false;
+
+  private camMode: CameraMode = 0;
+  private camBlend = 1;
+  private camTarget = new THREE.Vector3();
+  private tmpPos = new THREE.Vector3();
+  private tmpLook = new THREE.Vector3();
+  private tmpOffset = new THREE.Vector3();
+  private tmpLookOffset = new THREE.Vector3(0, 1.35, 0);
+
+  constructor(options: InputManagerOptions) {
+    this.options = options;
+    this.canvas = options.canvas;
+    this.camera = options.camera;
+
+    const saved = loadControlSettings();
+    this.controlMode = saved.controlMode;
+    this.transmissionMode = saved.transmissionMode;
+    this.steerSensitivity = saved.steerSensitivity;
+
+    this.bindEvents();
+  }
+
+  private persistSettings(): void {
+    saveControlSettings({
+      controlMode: this.controlMode,
+      transmissionMode: this.transmissionMode,
+      steerSensitivity: this.steerSensitivity,
+    });
+  }
+
+  public getControlMode(): ControlMode {
+    return this.controlMode;
+  }
+
+  public getTransmissionMode(): TransmissionMode {
+    return this.transmissionMode;
+  }
+
+  public getSteerSensitivity(): number {
+    return this.steerSensitivity;
+  }
+
+  public getCameraMode(): CameraMode {
+    return this.camMode;
+  }
+
+  public getCameraName(): string {
+    return CAM_NAMES[this.camMode];
+  }
+
+  public isPointerLocked(): boolean {
+    return document.pointerLockElement === this.canvas;
+  }
+
+  public setControlMode(mode: ControlMode): void {
+    this.controlMode = mode;
+    this.steerOffset = 0;
+    if (
+      this.controlMode === 'keyboard' &&
+      document.pointerLockElement === this.canvas &&
+      document.exitPointerLock
+    ) {
+      this.ignoreNextUnlock = true;
+      document.exitPointerLock();
+    }
+    this.persistSettings();
+  }
+
+  public setTransmissionMode(mode: TransmissionMode): void {
+    this.transmissionMode = mode;
+    this.persistSettings();
+  }
+
+  public setSteerSensitivity(val: number): void {
+    this.steerSensitivity = THREE.MathUtils.clamp(val, 0.4, 2.0);
+    this.persistSettings();
+  }
+
+  public releasePointerLock(): void {
+    if (document.pointerLockElement === this.canvas && document.exitPointerLock) {
+      this.ignoreNextUnlock = true;
+      document.exitPointerLock();
+    }
+  }
+
+  public requestPointerLockIfMouse(): void {
+    if (
+      !this.options.isControlLocked() &&
+      !this.options.isGarageOpen() &&
+      !this.options.isSettingsOpen() &&
+      this.controlMode === 'mouse' &&
+      document.pointerLockElement !== this.canvas &&
+      this.canvas.requestPointerLock
+    ) {
+      const hasUserActivation =
+        typeof navigator === 'undefined' ||
+        !navigator.userActivation ||
+        navigator.userActivation.isActive;
+      if (!hasUserActivation) return;
+
+      try {
+        const lockPromise = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (lockPromise && typeof lockPromise.catch === 'function') {
+          lockPromise.catch(() => {
+            // Ignore rejected pointer lock promises when user gesture is missing or declined
+          });
+        }
+      } catch {
+        // Ignore if browser rejects pointer lock outside gesture
+      }
+    }
+  }
+
+  public clearInputs(): void {
+    for (const k in this.keys) this.keys[k] = false;
+    this.mouseLeft = false;
+    this.mouseRight = false;
+  }
+
+  public resetSteer(): void {
+    this.steerOffset = 0;
+  }
+
+  public exitToMenu(): void {
+    this.clearInputs();
+    this.steerOffset = 0;
+    this.releasePointerLock();
+  }
+
+  public cycleCameraMode(): void {
+    this.camMode = ((this.camMode + 1) % 3) as CameraMode;
+    this.camBlend = 0;
+    this.options.onCameraModeChange?.(this.camMode, CAM_NAMES[this.camMode]);
+  }
+
+  public getInputs(): { throttle: number; brakeInput: number; handbrake: boolean } {
+    const throttle =
+      this.keys['KeyW'] ||
+      (this.controlMode === 'keyboard' && this.keys['ArrowUp']) ||
+      (this.controlMode === 'mouse' && this.mouseLeft)
+        ? 1
+        : 0;
+    const brakeInput =
+      this.keys['KeyS'] ||
+      (this.controlMode === 'keyboard' && this.keys['ArrowDown']) ||
+      (this.controlMode === 'mouse' && this.mouseRight)
+        ? 1
+        : 0;
+    const handbrake = !!this.keys['Space'];
+    return { throttle, brakeInput, handbrake };
+  }
+
+  public updateSteer(dt: number, vx: number, vz: number, isDrifting: boolean): void {
+    const now = performance.now();
+    if (this.controlMode === 'mouse') {
+      if (now - this.lastSteerTime > 200 && Math.abs(this.steerOffset) > 0.01) {
+        const speedMag = Math.hypot(vx, vz);
+        let returnSpeed = speedMag * 12.5;
+        if (isDrifting) returnSpeed *= 0.5;
+        const drop = Math.min(Math.abs(this.steerOffset), returnSpeed * dt);
+        this.steerOffset -= Math.sign(this.steerOffset) * drop;
+      }
+    } else {
+      const kbRight = this.keys['KeyD'] || this.keys['ArrowRight'];
+      const kbLeft = this.keys['KeyA'] || this.keys['ArrowLeft'];
+      const kbInput = (kbRight ? 1 : 0) - (kbLeft ? 1 : 0);
+      const rampRate = (MAX_STEER_RANGE / 0.25) * this.steerSensitivity;
+      if (kbInput !== 0) {
+        const counterBoost = kbInput * this.steerOffset < 0 ? 1.35 : 1.0;
+        this.steerOffset = THREE.MathUtils.clamp(
+          this.steerOffset + kbInput * rampRate * counterBoost * dt,
+          -MAX_STEER_RANGE,
+          MAX_STEER_RANGE
+        );
+      } else if (Math.abs(this.steerOffset) > 0.01) {
+        const returnRate =
+          (MAX_STEER_RANGE / 0.24) * this.steerSensitivity * (isDrifting ? 0.65 : 1.0);
+        const drop = Math.min(Math.abs(this.steerOffset), returnRate * dt);
+        this.steerOffset -= Math.sign(this.steerOffset) * drop;
+      }
+    }
+  }
+
+  public getSteerOffset(): number {
+    return this.steerOffset;
+  }
+
+  public getNormalizedSteer(): number {
+    const raw = this.steerOffset / MAX_STEER_RANGE;
+    if (this.controlMode === 'keyboard') return raw;
+    if (Math.abs(raw) < DEADZONE) return 0;
+    return Math.sign(raw) * ((Math.abs(raw) - DEADZONE) / (1 - DEADZONE));
+  }
+
+  public updateCamera(
+    snap: boolean,
+    dt: number,
+    carState?: CarState | null,
+    overrideTarget?: THREE.Object3D | null
+  ): void {
+    const car = overrideTarget || this.options.getCar();
+    car.updateMatrixWorld();
+
+    // Always use third-person chase cam when spectating another racer
+    const activeCamMode: CameraMode = overrideTarget ? 0 : this.camMode;
+
+    if (activeCamMode === 0) {
+      this.tmpOffset.set(0, 4.2, -9.8).applyAxisAngle(UP, car.rotation.y);
+      this.tmpPos.copy(car.position).add(this.tmpOffset);
+      this.tmpPos.y += Math.sin(car.rotation.x) * 3.2;
+      const minY = this.options.getSurfaceInfo(this.tmpPos.x, this.tmpPos.z).y + 1.6;
+      if (this.tmpPos.y < minY) this.tmpPos.y = minY;
+      this.tmpLook.copy(car.position).add(this.tmpLookOffset);
+    } else if (activeCamMode === 1) {
+      this.tmpPos.set(0, 1.28, 1.15).applyMatrix4(car.matrixWorld);
+      this.tmpLook.set(0, 1.12, 16.0).applyMatrix4(car.matrixWorld);
+    } else {
+      this.tmpPos.set(0, 1.36, -0.26).applyMatrix4(car.matrixWorld);
+      this.tmpLook.set(0, 1.16, 12.0).applyMatrix4(car.matrixWorld);
+    }
+
+    if (snap) {
+      this.camera.position.copy(this.tmpPos);
+      this.camTarget.copy(this.tmpLook);
+      this.camBlend = 1;
+    } else if (activeCamMode === 0) {
+      this.camera.position.lerp(this.tmpPos, 1 - Math.exp(-dt * 6.5));
+      this.camTarget.lerp(this.tmpLook, 1 - Math.exp(-dt * 10));
+      this.camBlend = Math.min(1, this.camBlend + dt * 3);
+    } else {
+      if (this.camBlend < 1) {
+        this.camBlend = Math.min(1, this.camBlend + dt * 3.8);
+        const alpha = 1 - Math.exp(-dt * 12);
+        this.camera.position.lerp(this.tmpPos, alpha);
+        this.camTarget.lerp(this.tmpLook, alpha);
+        if (this.camera.position.distanceTo(this.tmpPos) < 0.05) this.camBlend = 1;
+      } else {
+        this.camera.position.copy(this.tmpPos);
+        this.camTarget.copy(this.tmpLook);
+      }
+    }
+
+    if (carState && carState.crashShake > 0.005) {
+      const amp = carState.crashShake * (activeCamMode === 0 ? 0.34 : 0.16);
+      this.camera.position.x += (Math.random() - 0.5) * amp;
+      this.camera.position.y += (Math.random() - 0.5) * amp;
+      this.camera.position.z += (Math.random() - 0.5) * amp;
+      carState.crashShake *= Math.exp(-dt * 11);
+    } else if (carState) {
+      carState.crashShake = 0;
+    }
+
+    this.camera.lookAt(this.camTarget);
+  }
+
+  private onCanvasClick = (): void => {
+    if (
+      this.options.isSettingsOpen() ||
+      this.options.isGarageOpen() ||
+      this.options.isControlLocked()
+    ) {
+      return;
+    }
+    this.requestPointerLockIfMouse();
+  };
+
+  private onPointerLockChange = (): void => {
+    const locked = document.pointerLockElement === this.canvas;
+    if (!locked) {
+      this.mouseLeft = false;
+      this.mouseRight = false;
+      if (this.ignoreNextUnlock) {
+        this.ignoreNextUnlock = false;
+      } else if (
+        this.controlMode === 'mouse' &&
+        !this.options.isSettingsOpen() &&
+        !this.options.isGarageOpen() &&
+        !this.options.isControlLocked()
+      ) {
+        this.clearInputs();
+        this.options.onOpenSettings();
+      }
+    }
+    this.options.onPointerLockChange?.(locked);
+  };
+
+  private onPointerLockError = (): void => {
+    this.options.onPointerLockChange?.(document.pointerLockElement === this.canvas);
+  };
+
+  private onMouseMove = (e: MouseEvent): void => {
+    if (
+      this.options.isSettingsOpen() ||
+      this.options.isGarageOpen() ||
+      this.options.isControlLocked() ||
+      this.controlMode !== 'mouse'
+    ) {
+      return;
+    }
+    if (document.pointerLockElement !== this.canvas) return;
+    if (e.movementX !== 0) {
+      this.steerOffset = THREE.MathUtils.clamp(
+        this.steerOffset + e.movementX * this.steerSensitivity,
+        -MAX_STEER_RANGE,
+        MAX_STEER_RANGE
+      );
+      this.lastSteerTime = performance.now();
+    }
+  };
+
+  private onMouseDown = (e: MouseEvent): void => {
+    if (
+      this.options.isSettingsOpen() ||
+      this.options.isGarageOpen() ||
+      this.options.isControlLocked() ||
+      this.controlMode !== 'mouse'
+    ) {
+      return;
+    }
+    if (document.pointerLockElement !== this.canvas) return;
+    if (e.button === 0) this.mouseLeft = true;
+    if (e.button === 2) this.mouseRight = true;
+  };
+
+  private onMouseUp = (e: MouseEvent): void => {
+    if (e.button === 0) this.mouseLeft = false;
+    if (e.button === 2) this.mouseRight = false;
+  };
+
+  private onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+    ) {
+      if (e.code === 'Escape' && this.options.isSettingsOpen()) {
+        e.preventDefault();
+        this.options.onCloseSettings();
+      }
+      return;
+    }
+
+    if (e.code === 'Tab') {
+      if (!this.options.isControlLocked() && !this.options.isSettingsOpen()) {
+        e.preventDefault();
+        if (!e.repeat) {
+          this.clearInputs();
+          this.options.onToggleGarage();
+        }
+      }
+      return;
+    }
+
+    if (e.code === 'Escape' && !e.repeat) {
+      e.preventDefault();
+      if (this.options.isSettingsOpen()) {
+        this.options.onCloseSettings();
+      } else if (this.options.isGarageOpen()) {
+        this.options.onCloseGarage();
+      } else if (!this.options.isControlLocked()) {
+        this.clearInputs();
+        this.releasePointerLock();
+        this.options.onOpenSettings();
+      }
+      return;
+    }
+
+    if (
+      this.options.isControlLocked() ||
+      this.options.isGarageOpen() ||
+      this.options.isSettingsOpen()
+    ) {
+      return;
+    }
+
+    const isDrivingKey = [
+      'Space',
+      'ShiftLeft',
+      'ShiftRight',
+      'ControlLeft',
+      'ControlRight',
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'KeyW',
+      'KeyA',
+      'KeyS',
+      'KeyD',
+      'KeyE',
+      'KeyQ',
+      'KeyR',
+      'KeyV',
+      'KeyC',
+      'KeyL',
+    ].includes(e.code);
+
+    if (isDrivingKey && !e.metaKey) {
+      if (
+        [
+          'Space',
+          'ShiftLeft',
+          'ShiftRight',
+          'ControlLeft',
+          'ControlRight',
+          'ArrowUp',
+          'ArrowDown',
+          'ArrowLeft',
+          'ArrowRight',
+        ].includes(e.code) ||
+        e.ctrlKey
+      ) {
+        e.preventDefault();
+      }
+    }
+
+    this.keys[e.code] = true;
+    if (e.repeat) return;
+
+    if (e.code === 'KeyC') {
+      this.steerOffset = 0;
+    } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyE') {
+      if (this.transmissionMode === 'manual') this.options.onShiftUp();
+    } else if (e.code === 'ControlLeft' || e.code === 'ControlRight' || e.code === 'KeyQ') {
+      if (this.transmissionMode === 'manual') this.options.onShiftDown();
+    } else if (e.code === 'KeyV') {
+      this.cycleCameraMode();
+    } else if (e.code === 'KeyR') {
+      this.options.onResetCar();
+    } else if (e.code === 'KeyL') {
+      this.options.onToggleLeaderboard?.();
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys[e.code] = false;
+  };
+
+  private bindEvents(): void {
+    this.canvas.addEventListener('click', this.onCanvasClick);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('pointerlockerror', this.onPointerLockError);
+    document.addEventListener('mousemove', this.onMouseMove);
+    window.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mouseup', this.onMouseUp);
+    window.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+  }
+
+  public dispose(): void {
+    this.releasePointerLock();
+    this.canvas.removeEventListener('click', this.onCanvasClick);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('pointerlockerror', this.onPointerLockError);
+    document.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mouseup', this.onMouseUp);
+    window.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+  }
+}

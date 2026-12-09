@@ -1,0 +1,608 @@
+import * as THREE from 'three';
+import { io, Socket } from 'socket.io-client';
+import {
+  CarTuningConfig,
+  PlayerState,
+  RoomInfo,
+  RoomMode,
+  RoomStatus,
+} from '../types/game.types';
+import { buildCarMesh, CarMeshParts } from '../engine/CarPhysics';
+import { createNameplate, NameplateSprite } from '../engine/Nameplate3D';
+import { WorldInstance } from '../engine/WorldBuilder';
+
+const ENV_SERVER_URL = (import.meta.env.VITE_SERVER_URL || '').trim().replace(/\/+$/, '');
+
+export interface RemotePlayerEntry {
+  id: string;
+  name: string;
+  carConfig: Partial<CarTuningConfig>;
+  mesh: THREE.Group;
+  meshParts: CarMeshParts;
+  nameplate: NameplateSprite;
+  targetPos: THREE.Vector3;
+  targetQuat: THREE.Quaternion;
+  speed: number;
+  progress: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+}
+
+export interface OutgoingPlayerMove {
+  x: number;
+  y: number;
+  z: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  gear: number;
+  speed: number;
+  progress?: number;
+  finished?: boolean;
+  finishTimeMs?: number | null;
+}
+
+export interface SocketCallbacks {
+  onRoomJoined?: (info: RoomInfo & { playerName: string; playerCount: number }) => void;
+  onRoomUpdated?: (info: RoomInfo) => void;
+  onPlayerJoined?: (data: { playerId: string; playerName: string; hostId: string }) => void;
+  onPlayerLeft?: (data: {
+    playerId: string;
+    playerName: string;
+    hostId: string;
+    newHostId: string | null;
+    newHostName: string | null;
+  }) => void;
+  onRaceStarting?: (data: {
+    roomId: string | null;
+    mySlot: number;
+    slots: Record<string, number>;
+    countdownSec: number;
+  }) => void;
+  onJoinError?: (message: string) => void;
+  onRoomCountChange?: (data: { roomId: string; mode: RoomMode; playerCount: number }) => void;
+  onAdminAuthChange?: (unlocked: boolean, errorMsg?: string) => void;
+  onPlayersStateChange?: (players: Record<string, PlayerState>) => void;
+}
+
+function applyRemoteCarConfig(
+  meshParts: CarMeshParts,
+  carConfig: Partial<CarTuningConfig> & { wing?: boolean; fog?: boolean; height?: number } = {}
+): void {
+  if (!meshParts) return;
+  if (carConfig.color !== undefined) {
+    meshParts.paintMat.color.set(carConfig.color || '#d62828');
+  }
+  const hasWing = Boolean(carConfig.rearWing ?? carConfig.wing);
+  meshParts.rearWingGroup.visible = hasWing;
+
+  const hasFog = Boolean(carConfig.fogLights ?? carConfig.fog);
+  meshParts.fogLightGroup.visible = hasFog;
+  meshParts.fogSpotLight.visible = false;
+
+  const rideHeight =
+    carConfig.rideHeight !== undefined
+      ? Number(carConfig.rideHeight) || 0
+      : (Number(carConfig.height) || 0) * 0.01;
+  meshParts.chassis.position.y = THREE.MathUtils.clamp(rideHeight, -0.1, 0.18);
+}
+
+function disposeObject3D(obj: THREE.Object3D): void {
+  obj.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.geometry?.dispose();
+      if (Array.isArray(mesh.material)) {
+        mesh.material.forEach((m) => m.dispose());
+      } else {
+        mesh.material?.dispose();
+      }
+    }
+  });
+}
+
+export class SocketService {
+  private scene: THREE.Scene;
+  private world: WorldInstance;
+  private serverUrl: string;
+  private callbacks: SocketCallbacks;
+
+  private socket: Socket | null = null;
+  private myPlayerId: string | null = null;
+  private currentRoomId: string | null = null;
+  private currentMode: RoomMode = 'FREE_ROAM';
+  private currentStatus: RoomStatus = 'FREE_ROAM';
+  private currentHostId: string | null = null;
+  private roomPlayersData: Record<string, PlayerState> = {};
+  private lastSendTime = 0;
+  private pendingJoinHandler: (() => void) | null = null;
+
+  private readonly SEND_INTERVAL_MS = 33;
+  private remotePlayers = new Map<string, RemotePlayerEntry>();
+  private tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  constructor(
+    scene: THREE.Scene,
+    world: WorldInstance,
+    callbacks: SocketCallbacks = {},
+    serverUrl: string = ENV_SERVER_URL
+  ) {
+    this.scene = scene;
+    this.world = world;
+    this.callbacks = callbacks;
+    this.serverUrl = serverUrl;
+
+    if (typeof window !== 'undefined') {
+      window.adminState = window.adminState || {
+        isUnlocked: false,
+        speedMultiplier: 1,
+        noclip: false,
+        lowGravity: false,
+      };
+
+      window.unlockAdmin = (password: string) => {
+        const secretKey = typeof password === 'string' ? password : String(password ?? '');
+        if (!secretKey) {
+          return false;
+        }
+        this.authenticateAdmin(secretKey);
+        return 'Đang gửi yêu cầu xác thực Admin lên server...';
+      };
+    }
+  }
+
+  private emitRoomUpdated(): void {
+    if (this.currentRoomId && this.myPlayerId && this.currentHostId) {
+      this.callbacks.onRoomUpdated?.({
+        roomId: this.currentRoomId,
+        mode: this.currentMode,
+        status: this.currentStatus,
+        hostId: this.currentHostId,
+        myId: this.myPlayerId,
+        players: { ...this.roomPlayersData },
+      });
+    }
+    this.callbacks.onPlayersStateChange?.({ ...this.roomPlayersData });
+  }
+
+  private notifyCount(): void {
+    if (this.currentRoomId) {
+      this.callbacks.onRoomCountChange?.({
+        roomId: this.currentRoomId,
+        mode: this.currentMode,
+        playerCount: Object.keys(this.roomPlayersData).length || this.remotePlayers.size + 1,
+      });
+    }
+  }
+
+  private removeRemotePlayer(id: string): void {
+    const entry = this.remotePlayers.get(id);
+    if (!entry) return;
+    entry.nameplate?.userData?.dispose?.();
+    if (entry.mesh) {
+      this.scene.remove(entry.mesh);
+      disposeObject3D(entry.mesh);
+    }
+    this.remotePlayers.delete(id);
+  }
+
+  private clearAllRemotePlayers(): void {
+    for (const id of Array.from(this.remotePlayers.keys())) {
+      this.removeRemotePlayer(id);
+    }
+    this.roomPlayersData = {};
+    this.callbacks.onPlayersStateChange?.({});
+  }
+
+  private applyTransformFromData(
+    entry: RemotePlayerEntry,
+    data: Partial<PlayerState> & { rx?: number; ry?: number; rz?: number }
+  ): void {
+    entry.targetPos.set(Number(data.x) || 0, Number(data.y) || 0, Number(data.z) || 0);
+
+    if (
+      data.qx !== undefined &&
+      data.qy !== undefined &&
+      data.qz !== undefined &&
+      data.qw !== undefined
+    ) {
+      entry.targetQuat
+        .set(
+          Number(data.qx) || 0,
+          Number(data.qy) || 0,
+          Number(data.qz) || 0,
+          Number(data.qw) ?? 1
+        )
+        .normalize();
+    } else {
+      this.tempEuler.set(Number(data.rx) || 0, Number(data.ry) || 0, Number(data.rz) || 0);
+      entry.targetQuat.setFromEuler(this.tempEuler);
+    }
+
+    entry.speed = Number(data.speed) || 0;
+    if (typeof data.progress === 'number') entry.progress = data.progress;
+    if (typeof data.finished === 'boolean') entry.finished = data.finished;
+    if (typeof data.finishTimeMs === 'number' || data.finishTimeMs === null) {
+      entry.finishTimeMs = data.finishTimeMs;
+    }
+  }
+
+  private spawnRemotePlayer(player: PlayerState): void {
+    if (!player || !player.id || player.id === this.myPlayerId) return;
+    if (this.remotePlayers.has(player.id)) {
+      this.removeRemotePlayer(player.id);
+    }
+
+    const meshParts = buildCarMesh(player.carConfig?.color || '#d62828');
+    applyRemoteCarConfig(meshParts, player.carConfig || {});
+
+    const nameplate = createNameplate(player.name || 'Racer');
+    meshParts.car.add(nameplate);
+
+    const entry: RemotePlayerEntry = {
+      id: player.id,
+      name: player.name || 'Racer',
+      carConfig: player.carConfig || {},
+      mesh: meshParts.car,
+      meshParts,
+      nameplate,
+      targetPos: new THREE.Vector3(),
+      targetQuat: new THREE.Quaternion(),
+      speed: 0,
+      progress: player.progress || 0,
+      finished: Boolean(player.finished),
+      finishTimeMs: typeof player.finishTimeMs === 'number' ? player.finishTimeMs : null,
+    };
+
+    this.applyTransformFromData(entry, player);
+    meshParts.car.position.copy(entry.targetPos);
+    meshParts.car.quaternion.copy(entry.targetQuat);
+    this.scene.add(meshParts.car);
+    this.remotePlayers.set(player.id, entry);
+  }
+
+  private snapRemotePlayersToGrid(slots: Record<string, number> = {}): void {
+    Object.entries(slots).forEach(([playerId, slotIndex]) => {
+      const entry = this.remotePlayers.get(playerId);
+      if (!entry) return;
+      const spawn = this.world.getGridSpawn(slotIndex);
+      entry.targetPos.set(spawn.x, spawn.y, spawn.z);
+      this.tempEuler.set(spawn.pitch, spawn.yaw, 0);
+      entry.targetQuat.setFromEuler(this.tempEuler);
+      entry.speed = 0;
+      entry.progress = 0;
+      entry.finished = false;
+      entry.finishTimeMs = null;
+      entry.mesh.position.copy(entry.targetPos);
+      entry.mesh.quaternion.copy(entry.targetQuat);
+    });
+  }
+
+  private setupSocketListeners(s: Socket): void {
+    s.on('room_joined', (payload) => {
+      this.clearAllRemotePlayers();
+      this.myPlayerId = payload.playerId || s.id || null;
+      this.currentRoomId = payload.roomId;
+      this.currentMode = payload.mode === 'RACE' ? 'RACE' : 'FREE_ROAM';
+      this.currentStatus = payload.status || 'FREE_ROAM';
+      this.currentHostId = payload.hostId || this.myPlayerId;
+      this.roomPlayersData = { ...(payload.players || {}) };
+
+      Object.values(this.roomPlayersData).forEach((p) => {
+        if (p.id !== this.myPlayerId) {
+          this.spawnRemotePlayer(p);
+        }
+      });
+
+      if (this.currentRoomId && this.myPlayerId && this.currentHostId) {
+        this.callbacks.onRoomJoined?.({
+          roomId: this.currentRoomId,
+          mode: this.currentMode,
+          status: this.currentStatus,
+          hostId: this.currentHostId,
+          myId: this.myPlayerId,
+          playerName:
+            payload.playerName || this.roomPlayersData[this.myPlayerId]?.name || 'Racer',
+          players: { ...this.roomPlayersData },
+          playerCount: Object.keys(this.roomPlayersData).length,
+        });
+      }
+      this.notifyCount();
+      this.callbacks.onPlayersStateChange?.({ ...this.roomPlayersData });
+    });
+
+    s.on('join_error', (payload) => {
+      this.currentRoomId = null;
+      const msg = payload?.message || 'Không thể vào phòng. Vui lòng thử lại.';
+      this.callbacks.onJoinError?.(msg);
+    });
+
+    s.on('player_joined', (payload) => {
+      const player: PlayerState | undefined = payload?.player || payload;
+      if (!player || !player.id) return;
+      if (payload?.hostId) this.currentHostId = payload.hostId;
+      if (payload?.status) this.currentStatus = payload.status;
+      this.roomPlayersData[player.id] = player;
+      this.spawnRemotePlayer(player);
+      this.emitRoomUpdated();
+      this.notifyCount();
+      this.callbacks.onPlayerJoined?.({
+        playerId: player.id,
+        playerName: payload?.playerName || player.name || 'Racer',
+        hostId: this.currentHostId || '',
+      });
+    });
+
+    s.on('player_moved', (data) => {
+      const entry = this.remotePlayers.get(data?.id);
+      if (entry) {
+        this.applyTransformFromData(entry, data);
+      }
+      if (data?.id && this.roomPlayersData[data.id]) {
+        const p = this.roomPlayersData[data.id];
+        p.x = Number(data.x) || 0;
+        p.y = Number(data.y) || 0;
+        p.z = Number(data.z) || 0;
+        p.gear = data.gear ?? p.gear;
+        p.speed = Number(data.speed) || 0;
+        if (typeof data.progress === 'number') p.progress = data.progress;
+        if (typeof data.finished === 'boolean') p.finished = data.finished;
+        if (typeof data.finishTimeMs === 'number' || data.finishTimeMs === null) {
+          p.finishTimeMs = data.finishTimeMs;
+        }
+      }
+    });
+
+    s.on('player_car_updated', ({ id, carConfig }) => {
+      if (this.roomPlayersData[id]) {
+        this.roomPlayersData[id].carConfig = {
+          ...this.roomPlayersData[id].carConfig,
+          ...carConfig,
+        };
+      }
+      const entry = this.remotePlayers.get(id);
+      if (entry) {
+        entry.carConfig = { ...entry.carConfig, ...carConfig };
+        applyRemoteCarConfig(entry.meshParts, entry.carConfig);
+      }
+      this.emitRoomUpdated();
+    });
+
+    s.on('player_left', (payload) => {
+      const leftId = typeof payload === 'string' ? payload : payload?.playerId;
+      if (!leftId) return;
+      const leftName =
+        (typeof payload === 'object' && payload?.playerName) ||
+        this.roomPlayersData[leftId]?.name ||
+        'Racer';
+
+      let newHostId: string | null = null;
+      let newHostName: string | null = null;
+
+      if (payload && typeof payload === 'object') {
+        if (payload.hostId) this.currentHostId = payload.hostId;
+        if (payload.status) this.currentStatus = payload.status;
+        if (payload.newHostId) {
+          newHostId = payload.newHostId;
+          newHostName =
+            payload.newHostName ||
+            (newHostId ? this.roomPlayersData[newHostId]?.name : null) ||
+            'Racer';
+        }
+      }
+
+      delete this.roomPlayersData[leftId];
+      this.removeRemotePlayer(leftId);
+      this.emitRoomUpdated();
+      this.notifyCount();
+
+      this.callbacks.onPlayerLeft?.({
+        playerId: leftId,
+        playerName: leftName,
+        hostId: this.currentHostId || '',
+        newHostId,
+        newHostName,
+      });
+    });
+
+    s.on('race_starting', (payload) => {
+      this.currentStatus = 'RACING';
+      const slots: Record<string, number> = payload?.slots || {};
+      const countdownSec: number = payload?.countdownSec ?? 3;
+      this.snapRemotePlayersToGrid(slots);
+      Object.entries(slots).forEach(([pid, slotIdx]) => {
+        if (this.roomPlayersData[pid]) {
+          this.roomPlayersData[pid].slot = slotIdx;
+          this.roomPlayersData[pid].progress = 0;
+          this.roomPlayersData[pid].finished = false;
+          this.roomPlayersData[pid].finishTimeMs = null;
+        }
+      });
+      this.callbacks.onRaceStarting?.({
+        roomId: this.currentRoomId,
+        mySlot: this.myPlayerId ? (slots[this.myPlayerId] ?? 0) : 0,
+        slots,
+        countdownSec,
+      });
+    });
+
+    s.on('admin:authSuccess', () => {
+      if (typeof window !== 'undefined' && window.adminState) {
+        window.adminState.isUnlocked = true;
+      }
+      this.callbacks.onAdminAuthChange?.(true);
+    });
+
+    s.on('admin:authError', (payload) => {
+      if (typeof window !== 'undefined' && window.adminState) {
+        window.adminState.isUnlocked = false;
+      }
+      this.callbacks.onAdminAuthChange?.(false, payload?.message || 'Sai mật khẩu Admin.');
+    });
+
+    s.on('disconnect', () => {
+      this.currentRoomId = null;
+      this.currentStatus = 'FREE_ROAM';
+      this.clearAllRemotePlayers();
+    });
+
+    s.on('connect_error', () => {
+      if (!this.currentRoomId) {
+        this.callbacks.onJoinError?.(
+          'Không kết nối được tới máy chủ Multiplayer. Hãy kiểm tra server.'
+        );
+      }
+    });
+  }
+
+  private ensureSocket(): Socket {
+    if (!this.socket) {
+      const targetUrl = this.serverUrl || window.location.origin;
+      this.socket = io(targetUrl, {
+        transports: ['websocket', 'polling'],
+        tryAllTransports: true,
+        autoConnect: false,
+      });
+      this.setupSocketListeners(this.socket);
+    }
+    return this.socket;
+  }
+
+  public authenticateAdmin(secretKey: string): void {
+    const s = this.ensureSocket();
+    const sendAuth = () => {
+      s.emit('admin:auth', { secretKey });
+    };
+    if (s.connected) {
+      sendAuth();
+    } else {
+      s.once('connect', sendAuth);
+      s.connect();
+    }
+  }
+
+  public connectAndJoin({
+    action = 'join',
+    name,
+    roomId,
+    mode = 'FREE_ROAM',
+    carConfig,
+  }: {
+    action?: 'join' | 'create';
+    name: string;
+    roomId: string;
+    mode?: RoomMode;
+    carConfig: CarTuningConfig;
+  }): void {
+    const s = this.ensureSocket();
+    const emitJoin = () => {
+      this.pendingJoinHandler = null;
+      s.emit('join_room', { action, name, roomId, mode, carConfig });
+    };
+
+    if (this.pendingJoinHandler) {
+      s.off('connect', this.pendingJoinHandler);
+      this.pendingJoinHandler = null;
+    }
+
+    if (s.connected) {
+      emitJoin();
+    } else {
+      this.pendingJoinHandler = emitJoin;
+      s.once('connect', this.pendingJoinHandler);
+      s.connect();
+    }
+  }
+
+  public startRace(): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
+    this.socket.emit('start_race');
+  }
+
+  public leaveRoom(): void {
+    if (this.socket && this.socket.connected && this.currentRoomId) {
+      this.socket.emit('leave_room');
+    }
+    this.currentRoomId = null;
+    this.currentStatus = 'FREE_ROAM';
+    this.currentHostId = null;
+    this.clearAllRemotePlayers();
+  }
+
+  public sendPlayerState(state: OutgoingPlayerMove, force = false): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId || !state) return;
+    const now = performance.now();
+    if (!force && now - this.lastSendTime < this.SEND_INTERVAL_MS) return;
+    this.lastSendTime = now;
+
+    if (this.myPlayerId && this.roomPlayersData[this.myPlayerId]) {
+      const me = this.roomPlayersData[this.myPlayerId];
+      me.x = state.x;
+      me.y = state.y;
+      me.z = state.z;
+      me.gear = state.gear;
+      me.speed = state.speed;
+      if (typeof state.progress === 'number') me.progress = state.progress;
+      if (typeof state.finished === 'boolean') me.finished = state.finished;
+      if (typeof state.finishTimeMs === 'number' || state.finishTimeMs === null) {
+        me.finishTimeMs = state.finishTimeMs;
+      }
+    }
+
+    this.socket.emit('player_move', state);
+  }
+
+  public sendCarConfig(carConfig: CarTuningConfig): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId || !carConfig) return;
+    if (this.myPlayerId && this.roomPlayersData[this.myPlayerId]) {
+      this.roomPlayersData[this.myPlayerId].carConfig = { ...carConfig };
+    }
+    this.socket.emit('update_car', carConfig);
+  }
+
+  public update(dt: number): void {
+    if (!dt || this.remotePlayers.size === 0) return;
+    const alpha = 1 - Math.exp(-dt * 15);
+    for (const entry of this.remotePlayers.values()) {
+      entry.mesh.position.lerp(entry.targetPos, alpha);
+      entry.mesh.quaternion.slerp(entry.targetQuat, alpha);
+      const wheels = entry.meshParts?.wheels;
+      if (wheels && entry.speed) {
+        const spin = (entry.speed * dt) / 0.4;
+        for (let i = 0; i < wheels.length; i++) {
+          wheels[i].wheel.rotation.x += spin;
+        }
+      }
+    }
+  }
+
+  public isConnected(): boolean {
+    return Boolean(this.socket && this.socket.connected && this.currentRoomId);
+  }
+
+  public getMyPlayerId(): string | null {
+    return this.myPlayerId;
+  }
+
+  public getRoomHostId(): string | null {
+    return this.currentHostId;
+  }
+
+  public getRoomPlayersSnapshot(): Record<string, PlayerState> {
+    return { ...this.roomPlayersData };
+  }
+
+  public getRemotePlayerMesh(playerId: string): THREE.Group | null {
+    return this.remotePlayers.get(playerId)?.mesh || null;
+  }
+
+  public dispose(): void {
+    this.leaveRoom();
+    if (this.socket) {
+      this.socket.removeAllListeners();
+      this.socket.disconnect();
+      this.socket = null;
+    }
+  }
+}

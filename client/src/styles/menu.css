@@ -1,64 +1,30 @@
-/* Ẩn HUD & nút thao tác khi chưa vào đường đua hoặc đang trong Lobby */
-body.login-open #top-actions,
-body.login-open #toast-container,
-body.login-open #controls-hud,
-body.login-open #steer-hud,
-body.login-open #dash-hud,
-body.lobby-open #controls-hud,
-body.lobby-open #steer-hud,
-body.lobby-open #dash-hud {
-  opacity: 0;
-  pointer-events: none;
-}
-
-/* Trong Lobby: giữ nút Thoát phòng nổi ở góc trên phải, ẩn Garage & Cài đặt */
-body.lobby-open #top-actions {
-  z-index: 60;
-}
-
-body.lobby-open #garage-btn,
-body.lobby-open #settings-btn {
-  display: none;
-}
-
-/* Nền Overlay mờ kính chung cho Login và Lobby */
-#login-overlay,
-#lobby-overlay {
+/* Login & Lobby Overlays (no backdrop-filter over active WebGL canvas) */
+.menu-overlay {
   position: fixed;
   inset: 0;
   z-index: 50;
-  display: none;
+  display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
   overflow-y: auto;
-  background: radial-gradient(circle at center, rgba(20, 14, 10, 0.35), rgba(12, 8, 6, 0.74));
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: radial-gradient(circle at center, rgba(18, 12, 9, 0.56), rgba(10, 7, 5, 0.84));
 }
 
-#login-overlay.open,
-#lobby-overlay.open {
-  display: flex;
-}
-
-/* Thẻ form Login trung tâm */
-#login-panel,
-#lobby-panel {
+.menu-panel {
   position: relative;
   width: 440px;
   max-width: 100%;
   margin: auto;
   padding: 26px 24px 22px;
-  box-sizing: border-box;
   border-radius: 16px;
-  background: rgba(24, 17, 13, 0.88);
-  border: 1px solid rgba(255, 183, 77, 0.28);
+  background: rgba(22, 15, 12, 0.95);
+  border: 1px solid rgba(255, 183, 77, 0.3);
   box-shadow:
-    0 20px 50px rgba(0, 0, 0, 0.62),
+    0 20px 50px rgba(0, 0, 0, 0.65),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: #f5efe8;
-  animation: panelPopIn 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: panelPopIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @keyframes panelPopIn {
@@ -77,36 +43,35 @@ body.lobby-open #settings-btn {
   margin-bottom: 18px;
 }
 
-.login-badge {
-  display: inline-block;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(239, 108, 0, 0.2);
-  border: 1px solid rgba(255, 183, 77, 0.45);
+.login-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
   color: #ffcc80;
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 0.9px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
+  text-transform: uppercase;
 }
 
 .login-header h1 {
   margin: 0 0 6px;
-  font-size: 23px;
-  font-weight: 900;
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 700;
   letter-spacing: 0.8px;
   color: #ffffff;
-  text-shadow: 0 2px 10px rgba(239, 108, 0, 0.35);
+  text-wrap: balance;
 }
 
 .login-header p {
   margin: 0;
-  font-size: 12.5px;
-  color: #cbbba8;
+  font-size: 13px;
+  color: #d7ccc8;
   line-height: 1.45;
 }
 
-/* 2 Tab: Vào phòng / Tạo phòng mới */
 .login-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -114,7 +79,7 @@ body.lobby-open #settings-btn {
   padding: 4px;
   margin-bottom: 14px;
   border-radius: 10px;
-  background: rgba(10, 7, 5, 0.72);
+  background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
@@ -128,6 +93,7 @@ body.lobby-open #settings-btn {
   font-weight: 800;
   letter-spacing: 0.5px;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
 
@@ -136,7 +102,7 @@ body.lobby-open #settings-btn {
 }
 
 .login-tab.active {
-  background: rgba(239, 108, 0, 0.9);
+  background: rgba(239, 108, 0, 0.92);
   color: #fff;
   box-shadow: 0 2px 8px rgba(230, 81, 0, 0.4);
 }
@@ -162,13 +128,12 @@ body.lobby-open #settings-btn {
   font-size: 11px;
 }
 
-.login-field input[type="text"] {
+.login-field input[type='text'] {
   width: 100%;
-  box-sizing: border-box;
   padding: 10px 13px;
   border-radius: 10px;
   border: 1.5px solid rgba(255, 255, 255, 0.14);
-  background: rgba(12, 9, 7, 0.72);
+  background: rgba(12, 9, 7, 0.78);
   color: #fff;
   font-size: 14px;
   font-weight: 600;
@@ -176,14 +141,14 @@ body.lobby-open #settings-btn {
   transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
 }
 
-.login-field input[type="text"]::placeholder {
+.login-field input[type='text']::placeholder {
   color: #8d7b70;
   font-weight: 400;
 }
 
-.login-field input[type="text"]:focus {
+.login-field input[type='text']:focus {
   border-color: #ffb74d;
-  background: rgba(16, 12, 9, 0.9);
+  background: rgba(16, 12, 9, 0.95);
   box-shadow: 0 0 0 3px rgba(255, 183, 77, 0.18);
 }
 
@@ -194,7 +159,6 @@ body.lobby-open #settings-btn {
   color: #a1887f;
 }
 
-/* Chọn 2 Chế độ chơi (Mode) */
 .mode-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -209,7 +173,7 @@ body.lobby-open #settings-btn {
   background: rgba(255, 255, 255, 0.045);
   border: 1.5px solid rgba(255, 255, 255, 0.12);
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s, transform 0.1s;
+  transition: border-color 0.15s, background 0.15s;
 }
 
 .race-mode-card:hover {
@@ -221,13 +185,16 @@ body.lobby-open #settings-btn {
   background: rgba(255, 183, 77, 0.13);
 }
 
-.race-mode-card input[type="radio"] {
+.race-mode-card input[type='radio'] {
   position: absolute;
   opacity: 0;
   pointer-events: none;
 }
 
 .race-mode-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12.5px;
   font-weight: 800;
   color: #fff;
@@ -244,12 +211,11 @@ body.lobby-open #settings-btn {
   line-height: 1.38;
 }
 
-#login-error {
-  display: none;
+.login-error {
   margin-bottom: 13px;
   padding: 9px 12px;
   border-radius: 8px;
-  background: rgba(211, 47, 47, 0.22);
+  background: rgba(211, 47, 47, 0.24);
   border: 1px solid rgba(255, 82, 82, 0.55);
   color: #ffab91;
   font-size: 12.5px;
@@ -257,11 +223,7 @@ body.lobby-open #settings-btn {
   line-height: 1.4;
 }
 
-#login-error.visible {
-  display: block;
-}
-
-#login-submit-btn {
+.login-submit-btn {
   width: 100%;
   padding: 13px 16px;
   border: none;
@@ -273,19 +235,18 @@ body.lobby-open #settings-btn {
   letter-spacing: 0.9px;
   cursor: pointer;
   box-shadow: 0 6px 18px rgba(230, 81, 0, 0.4);
-  transition: transform 0.12s, filter 0.15s, box-shadow 0.15s;
+  transition: transform 0.12s, filter 0.15s;
 }
 
-#login-submit-btn:hover:not(:disabled) {
+.login-submit-btn:hover:not(:disabled) {
   filter: brightness(1.08);
-  box-shadow: 0 8px 22px rgba(230, 81, 0, 0.55);
 }
 
-#login-submit-btn:active:not(:disabled) {
+.login-submit-btn:active:not(:disabled) {
   transform: scale(0.985);
 }
 
-#login-submit-btn:disabled {
+.login-submit-btn:disabled {
   opacity: 0.65;
   cursor: wait;
 }
@@ -296,11 +257,11 @@ body.lobby-open #settings-btn {
   border-top: 1px solid rgba(255, 255, 255, 0.1);
 }
 
-#login-settings-btn {
+.login-settings-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   padding: 10px 14px;
   border-radius: 10px;
@@ -310,20 +271,16 @@ body.lobby-open #settings-btn {
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.1s;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 
-#login-settings-btn:hover {
+.login-settings-btn:hover {
   background: rgba(255, 183, 77, 0.16);
   border-color: #ffb74d;
   color: #fff;
 }
 
-#login-settings-btn:active {
-  transform: scale(0.985);
-}
-
-/* Màn hình Lobby (Chế độ Đua Tranh Hạng) */
+/* Lobby Panel */
 .lobby-top {
   display: flex;
   justify-content: space-between;
@@ -336,8 +293,9 @@ body.lobby-open #settings-btn {
 
 .lobby-top h2 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 900;
+  font-family: var(--font-display);
+  font-size: 21px;
+  font-weight: 700;
   color: #fff;
 }
 
@@ -345,7 +303,7 @@ body.lobby-open #settings-btn {
   text-align: right;
   padding: 7px 10px;
   border-radius: 10px;
-  background: rgba(12, 9, 7, 0.72);
+  background: rgba(12, 9, 7, 0.78);
   border: 1px solid rgba(255, 183, 77, 0.35);
 }
 
@@ -364,14 +322,14 @@ body.lobby-open #settings-btn {
   gap: 8px;
 }
 
-#lobby-room-code {
+.lobby-room-code {
+  font-family: var(--font-mono);
   font-size: 15px;
   color: #ffcc80;
   letter-spacing: 0.8px;
-  font-variant-numeric: tabular-nums;
 }
 
-#lobby-copy-btn {
+.lobby-copy-btn {
   padding: 4px 8px;
   border: none;
   border-radius: 6px;
@@ -380,10 +338,11 @@ body.lobby-open #settings-btn {
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s;
 }
 
-#lobby-copy-btn:hover {
+.lobby-copy-btn:hover {
   background: rgba(255, 183, 77, 0.36);
 }
 
@@ -399,11 +358,11 @@ body.lobby-open #settings-btn {
   margin-bottom: 8px;
 }
 
-#lobby-count {
+.lobby-count {
   color: #ffcc80;
 }
 
-#lobby-player-list {
+.lobby-player-list {
   list-style: none;
   margin: 0 0 14px;
   padding: 0;
@@ -440,7 +399,7 @@ body.lobby-open #settings-btn {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.6);
+  border: 1.5px solid rgba(255, 255, 255, 0.65);
   flex-shrink: 0;
 }
 
@@ -448,28 +407,19 @@ body.lobby-open #settings-btn {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.tag-host {
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: #ef6c00;
-  color: #fff;
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.5px;
-}
-
-.tag-me {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.14);
-  color: #e0d4c8;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
 }
 
-#lobby-status-msg {
+.tag-host {
+  color: #ffb74d;
+}
+
+.tag-me {
+  color: #e0d4c8;
+}
+
+.lobby-status-msg {
   text-align: center;
   font-size: 12.5px;
   color: #d7ccc8;
@@ -484,29 +434,30 @@ body.lobby-open #settings-btn {
   gap: 10px;
 }
 
-#lobby-leave-btn,
-#lobby-start-btn {
+.lobby-leave-btn,
+.lobby-start-btn {
   padding: 12px 14px;
   border: none;
   border-radius: 10px;
   font-size: 13.5px;
   font-weight: 800;
   cursor: pointer;
-  transition: filter 0.15s, background 0.15s, transform 0.1s;
+  white-space: nowrap;
+  transition: filter 0.15s, background 0.15s;
 }
 
-#lobby-leave-btn {
+.lobby-leave-btn {
   flex: 1;
   background: rgba(255, 255, 255, 0.1);
   color: #e0d4c8;
 }
 
-#lobby-leave-btn:hover {
+.lobby-leave-btn:hover {
   background: rgba(255, 82, 82, 0.3);
   color: #fff;
 }
 
-#lobby-start-btn {
+.lobby-start-btn {
   flex: 2;
   background: linear-gradient(135deg, #2e7d32 0%, #1b5e20 100%);
   color: #fff;
@@ -514,77 +465,6 @@ body.lobby-open #settings-btn {
   box-shadow: 0 5px 16px rgba(46, 125, 50, 0.45);
 }
 
-#lobby-start-btn:hover:not(:disabled) {
+.lobby-start-btn:hover:not(:disabled) {
   filter: brightness(1.1);
-}
-
-#lobby-start-btn:disabled {
-  display: none;
-}
-
-/* Đếm ngược 3 - 2 - 1 xuất phát */
-#countdown-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 45;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
-
-#countdown-overlay.open {
-  display: flex;
-}
-
-#countdown-text {
-  font-size: 96px;
-  font-weight: 900;
-  color: #ffcc80;
-  letter-spacing: 2px;
-  text-shadow:
-    0 6px 24px rgba(0, 0, 0, 0.8),
-    0 0 36px rgba(239, 108, 0, 0.75);
-  animation: countPulse 0.85s ease-out;
-}
-
-#countdown-text.go {
-  font-size: 64px;
-  color: #69f0ae;
-  text-shadow:
-    0 6px 24px rgba(0, 0, 0, 0.85),
-    0 0 36px rgba(0, 230, 118, 0.75);
-}
-
-@keyframes countPulse {
-  0% {
-    opacity: 0;
-    transform: scale(1.6);
-  }
-  25% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  100% {
-    opacity: 0.92;
-    transform: scale(0.95);
-  }
-}
-
-/* Badge hiển thị phòng trong HUD */
-#room-badge {
-  display: none;
-  margin-left: 6px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.4px;
-  background: rgba(255, 183, 77, 0.2);
-  border: 1px solid rgba(255, 183, 77, 0.45);
-  color: #ffcc80;
-}
-
-#room-badge.visible {
-  display: inline-block;
 }

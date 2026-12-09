@@ -1,0 +1,118 @@
+export type AppState = 'MENU' | 'LOBBY' | 'PLAYING';
+export type ControlMode = 'mouse' | 'keyboard';
+export type TransmissionMode = 'auto' | 'manual';
+export type RoomMode = 'FREE_ROAM' | 'RACE';
+export type RoomStatus = 'FREE_ROAM' | 'WAITING' | 'RACING';
+export type CameraMode = 0 | 1 | 2;
+export type RoomAction = 'join' | 'create';
+export type ToastType = 'join' | 'leave' | 'host';
+
+export interface CarTuningConfig {
+  enginePower: number;
+  tireGrip: number;
+  rideHeight: number;
+  suspensionStiffness: number;
+  gearRatio: number;
+  color: string;
+  rearWing: boolean;
+  fogLights: boolean;
+}
+
+export interface GameSettings {
+  controlMode: ControlMode;
+  transmissionMode: TransmissionMode;
+  steerSensitivity: number;
+  volume: number;
+  muted: boolean;
+}
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  roomId: string;
+  slot: number | null;
+  x: number;
+  y: number;
+  z: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  gear: number;
+  speed: number;
+  progress?: number;
+  finished?: boolean;
+  finishTimeMs?: number | null;
+  finishOrder?: number | null;
+  carConfig: Partial<CarTuningConfig>;
+}
+
+export interface RoomInfo {
+  roomId: string;
+  mode: RoomMode;
+  status: RoomStatus;
+  hostId: string;
+  myId: string;
+  players: Record<string, PlayerState>;
+}
+
+export interface TelemetryData {
+  speedKmh: number;
+  surfaceText: string;
+  surfaceWarn: boolean;
+  gear: number;
+  gearLabel: string;
+  rpmInt: number;
+  steerNorm: number;
+  camMode: CameraMode;
+  camName: string;
+  isPointerLocked: boolean;
+}
+
+export interface AdminState {
+  isUnlocked: boolean;
+  speedMultiplier: number;
+  noclip: boolean;
+  lowGravity: boolean;
+}
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  type: ToastType;
+}
+
+export interface LeaderboardEntry {
+  id: string;
+  name: string;
+  color: string;
+  isHost: boolean;
+  isMe: boolean;
+  speedKmh: number;
+  progress: number;
+  finished: boolean;
+  finishTimeMs?: number | null;
+  rank: number;
+}
+
+export interface SpectateTarget {
+  id: string;
+  name: string;
+  color: string;
+  speedKmh: number;
+}
+
+export interface JoinRoomPayload {
+  action: RoomAction;
+  name: string;
+  roomId: string;
+  mode: RoomMode;
+  carConfig: CarTuningConfig;
+}
+
+declare global {
+  interface Window {
+    adminState?: AdminState;
+    unlockAdmin?: (password: string) => string | boolean;
+  }
+}
