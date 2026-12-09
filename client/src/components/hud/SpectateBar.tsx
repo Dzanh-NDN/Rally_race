@@ -1,5 +1,5 @@
-import React from 'react';
-import { ChevronLeft, ChevronRight, Eye, RotateCcw } from 'lucide-react';
+import React, { useCallback, useEffect } from 'react';
+import { Camera, ChevronLeft, ChevronRight, Eye, RotateCcw } from 'lucide-react';
 import { SpectateTarget } from '../../types/game.types';
 
 export interface SpectateBarProps {
@@ -7,6 +7,10 @@ export interface SpectateBarProps {
   targets: SpectateTarget[];
   activeTargetId: string | null;
   raceFinished: boolean;
+  canReturnToCar?: boolean;
+  hotkeysDisabled?: boolean;
+  camName?: string;
+  onCycleCamera?: () => void;
   onSelectTarget: (playerId: string | null) => void;
 }
 
@@ -15,31 +19,64 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
   targets,
   activeTargetId,
   raceFinished,
+  canReturnToCar = true,
+  hotkeysDisabled = false,
+  camName,
+  onCycleCamera,
   onSelectTarget,
 }) => {
-  if (!visible || targets.length === 0) return null;
-  if (!activeTargetId && !raceFinished) return null;
-
   const activeIdx = targets.findIndex((t) => t.id === activeTargetId);
   const activeTarget = activeIdx >= 0 ? targets[activeIdx] : null;
 
-  const handlePrev = () => {
+  const handlePrev = useCallback(() => {
     if (targets.length === 0) return;
     if (activeIdx <= 0) {
       onSelectTarget(targets[targets.length - 1].id);
     } else {
       onSelectTarget(targets[activeIdx - 1].id);
     }
-  };
+  }, [activeIdx, onSelectTarget, targets]);
 
-  const handleNext = () => {
+  const handleNext = useCallback(() => {
     if (targets.length === 0) return;
     if (activeIdx < 0 || activeIdx >= targets.length - 1) {
       onSelectTarget(targets[0].id);
     } else {
       onSelectTarget(targets[activeIdx + 1].id);
     }
-  };
+  }, [activeIdx, onSelectTarget, targets]);
+
+  useEffect(() => {
+    if (!visible || targets.length === 0 || hotkeysDisabled) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'BracketLeft') {
+        e.preventDefault();
+        handlePrev();
+      } else if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'BracketRight') {
+        e.preventDefault();
+        handleNext();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNext, handlePrev, hotkeysDisabled, targets.length, visible]);
+
+  if (!visible || targets.length === 0) return null;
+  if (!activeTargetId && !raceFinished) return null;
 
   return (
     <div
@@ -54,10 +91,11 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
             type="button"
             className="spectate-nav-btn"
             onClick={handlePrev}
-            title="Tay đua trước"
+            title="Tay đua trước (Phím A hoặc ←)"
           >
             <ChevronLeft size={14} />
             <span>Trước</span>
+            <span className="spectate-key-hint">A/←</span>
           </button>
 
           <div className="spectate-info">
@@ -77,35 +115,50 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
             type="button"
             className="spectate-nav-btn"
             onClick={handleNext}
-            title="Tay đua tiếp theo"
+            title="Tay đua tiếp theo (Phím D hoặc →)"
           >
+            <span className="spectate-key-hint">D/→</span>
             <span>Sau</span>
             <ChevronRight size={14} />
           </button>
 
-          <button
-            type="button"
-            className="spectate-return-btn"
-            onClick={() => onSelectTarget(null)}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <RotateCcw size={13} />
-              <span>Quay lại xe</span>
-            </span>
-          </button>
+          {onCycleCamera && camName && (
+            <button
+              type="button"
+              className="spectate-cam-btn"
+              onClick={onCycleCamera}
+              title="Đổi góc nhìn (Phím V)"
+            >
+              <Camera size={13} />
+              <span>{camName}</span>
+            </button>
+          )}
+
+          {canReturnToCar && (
+            <button
+              type="button"
+              className="spectate-return-btn"
+              onClick={() => onSelectTarget(null)}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <RotateCcw size={13} />
+                <span>Quay lại xe</span>
+              </span>
+            </button>
+          )}
         </>
       ) : (
         <>
           <div className="spectate-info">
             <Eye size={14} color="#69f0ae" />
-            <span>Đã hoàn thành! Theo dõi các tay đua khác:</span>
+            <span>Đã hoàn thành! Theo dõi các tay đua còn lại:</span>
           </div>
           <button
             type="button"
             className="spectate-return-btn"
             onClick={() => onSelectTarget(targets[0].id)}
           >
-            Xem {targets[0].name}
+            Xem POV {targets[0].name}
           </button>
         </>
       )}

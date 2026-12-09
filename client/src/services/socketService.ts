@@ -6,6 +6,8 @@ import {
   MapId,
   normalizeMapId,
   PlayerState,
+  RaceCountdownEndPayload,
+  RaceEndedPayload,
   RoomInfo,
   RoomMode,
   RoomStatus,
@@ -14,16 +16,16 @@ import { buildCarMesh, CarMeshParts } from '../engine/CarPhysics';
 import { createNameplate, NameplateSprite } from '../engine/Nameplate3D';
 import { WorldInstance } from '../engine/WorldBuilder';
 
-const ENV_SERVER_URL = (import.meta.env.VITE_SERVER_URL || '').trim().replace(/\/+$/, '');
+const ENV_SERVER_URL: string =
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_MULTIPLAYER_SERVER_URL ||
+  '';
 
 let activeSocketService: SocketService | null = null;
 let latestLobbyRooms: LobbyRoomSummary[] = [];
 let pendingLobbyRequest = false;
 const lobbyRoomListeners = new Set<(rooms: LobbyRoomSummary[]) => void>();
 
-export function subscribeLobbyRooms(
-  listener: (rooms: LobbyRoomSummary[]) => void
-): () => void {
+export function subscribeLobbyRooms(listener: (rooms: LobbyRoomSummary[]) => void): () => void {
   lobbyRoomListeners.add(listener);
   listener(latestLobbyRooms);
   return () => {
@@ -87,6 +89,9 @@ export interface SocketCallbacks {
     slots: Record<string, number>;
     countdownSec: number;
   }) => void;
+  onPlayerFinished?: (data: { playerId: string; finishTimeMs: number | null }) => void;
+  onRaceCountdownEnd?: (payload: RaceCountdownEndPayload) => void;
+  onRaceEnded?: (payload: RaceEndedPayload) => void;
   onJoinError?: (message: string) => void;
   onRoomCountChange?: (data: { roomId: string; mode: RoomMode; playerCount: number }) => void;
   onAdminAuthChange?: (unlocked: boolean, errorMsg?: string) => void;
@@ -277,6 +282,9 @@ export class SocketService {
     const nameplate = createNameplate(player.name || 'Racer');
     meshParts.car.add(nameplate);
 
+    const isFinished = Boolean(player.finished);
+    meshParts.car.visible = !isFinished;
+
     const entry: RemotePlayerEntry = {
       id: player.id,
       name: player.name || 'Racer',
@@ -288,7 +296,7 @@ export class SocketService {
       targetQuat: new THREE.Quaternion(),
       speed: 0,
       progress: player.progress || 0,
-      finished: Boolean(player.finished),
+      finished: isFinished,
       finishTimeMs: typeof player.finishTimeMs === 'number' ? player.finishTimeMs : null,
     };
 
@@ -311,6 +319,8 @@ export class SocketService {
       entry.progress = 0;
       entry.finished = false;
       entry.finishTimeMs = null;
+      entry.mesh.visible = true;
+      entry.nameplate.visible = true;
       entry.mesh.position.copy(entry.targetPos);
       entry.mesh.quaternion.copy(entry.targetQuat);
     });
@@ -391,8 +401,15 @@ export class SocketService {
 
     s.on('player_moved', (data) => {
       const entry = this.remotePlayers.get(data?.id);
+      const prevFinished = entry
+        ? entry.finished
+        : Boolean(data?.id && this.roomPlayersData[data.id]?.finished);
+
       if (entry) {
         this.applyTransformFromData(entry, data);
+        if (entry.finished) {
+          entry.mesh.visible = false;
+        }
       }
       if (data?.id && this.roomPlayersData[data.id]) {
         const p = this.roomPlayersData[data.id];
@@ -406,6 +423,13 @@ export class SocketService {
         if (typeof data.finishTimeMs === 'number' || data.finishTimeMs === null) {
           p.finishTimeMs = data.finishTimeMs;
         }
+      }
+
+      if (data?.id && !prevFinished && data?.finished === true) {
+        this.callbacks.onPlayerFinished?.({
+          playerId: data.id,
+          finishTimeMs: typeof data.finishTimeMs === 'number' ? data.finishTimeMs : null,
+        });
       }
     });
 
@@ -476,6 +500,35 @@ export class SocketService {
         slots,
         countdownSec,
       });
+    });
+
+    s.on('race_countdown_end', (payload: RaceCountdownEndPayload) => {
+      if (!payload) return;
+      this.callbacks.onRaceCountdownEnd?.(payload);
+    });
+
+    s.on('race_ended', (payload: RaceEndedPayload) => {
+      if (!payload) return;
+      this.currentStatus = 'FINISHED';
+      if (Array.isArray(payload.results)) {
+        payload.results.forEach((item) => {
+          if (this.roomPlayersData[item.id]) {
+            this.roomPlayersData[item.id].finished = item.finished;
+            this.roomPlayersData[item.id].finishTimeMs = item.finishTimeMs;
+            this.roomPlayersData[item.id].progress = item.progress;
+          }
+          const entry = this.remotePlayers.get(item.id);
+          if (entry) {
+            entry.finished = item.finished;
+            entry.finishTimeMs = item.finishTimeMs;
+            entry.progress = item.progress;
+            if (item.finished) {
+              entry.mesh.visible = false;
+            }
+          }
+        });
+      }
+      this.callbacks.onRaceEnded?.(payload);
     });
 
     s.on('admin:authSuccess', () => {
@@ -634,12 +687,19 @@ export class SocketService {
       entry.mesh.quaternion.slerp(entry.targetQuat, alpha);
 
       const wheels = entry.meshParts?.wheels;
-      if (wheels && entry.speed) {
+      if (wheels && entry.speed && entry.mesh.visible) {
         const spin = (entry.speed * dt) / 0.4;
         for (let i = 0; i < wheels.length; i++) {
           wheels[i].wheel.rotation.x += spin;
         }
       }
+    }
+  }
+
+  public setRemoteNameplateVisible(playerId: string, visible: boolean): void {
+    const entry = this.remotePlayers.get(playerId);
+    if (entry?.nameplate) {
+      entry.nameplate.visible = visible;
     }
   }
 

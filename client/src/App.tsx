@@ -23,7 +23,7 @@ import {
   resetKeyBindings,
   saveKeyBindings,
 } from './services/storageService';
-import { GameEngine, ScreenPhase } from './engine/GameEngine';
+import { GameEngine, RaceCountdownBannerData, ScreenPhase } from './engine/GameEngine';
 import { MainMenu } from './components/menu/MainMenu';
 import { LobbyModal } from './components/lobby/LobbyModal';
 import { GarageModal } from './components/modals/GarageModal';
@@ -85,7 +85,9 @@ export function App() {
   const [leaderboardCollapsed, setLeaderboardCollapsed] = useState(false);
   const [spectateTargets, setSpectateTargets] = useState<SpectateTarget[]>([]);
   const [activeSpectateId, setActiveSpectateId] = useState<string | null>(null);
-  const [raceFinished, setRaceFinished] = useState(false);
+  const [myRaceFinished, setMyRaceFinished] = useState(false);
+  const [raceEnded, setRaceEnded] = useState(false);
+  const [raceEndCountdown, setRaceEndCountdown] = useState<RaceCountdownBannerData | null>(null);
 
   const pushToast = useCallback((message: string, type: ToastType = 'join') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -111,8 +113,10 @@ export function App() {
       onPhaseChange: (nextPhase) => {
         setAppState(mapPhaseToAppState(nextPhase));
         setIsCountingDown(nextPhase === 'countdown');
-        if (nextPhase === 'menu' || nextPhase === 'lobby') {
-          setRaceFinished(false);
+        if (nextPhase === 'menu' || nextPhase === 'lobby' || nextPhase === 'countdown') {
+          setMyRaceFinished(false);
+          setRaceEnded(false);
+          setRaceEndCountdown(null);
         }
       },
       onRoomInfoChange: (info) => setRoomInfo(info),
@@ -133,7 +137,13 @@ export function App() {
         setActiveSpectateId(activeId);
       },
       onToggleLeaderboard: () => setLeaderboardCollapsed((c) => !c),
-      onRaceFinished: () => setRaceFinished(true),
+      onRaceFinished: () => setMyRaceFinished(true),
+      onRaceCountdownEnd: (data) => setRaceEndCountdown(data),
+      onRaceEnded: () => {
+        setRaceEnded(true);
+        setRaceEndCountdown(null);
+        setLeaderboardCollapsed(false);
+      },
     });
 
     engineRef.current = engine;
@@ -244,6 +254,26 @@ export function App() {
         </div>
       )}
 
+      {isPlayingActive && raceEndCountdown && !raceEnded && (
+        <div
+          className={`race-end-banner ${raceEndCountdown.remainingSec <= 5 ? 'urgent' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="race-end-banner-info">
+            <span className="race-end-banner-title">
+              🏁 {raceEndCountdown.finisherName} đã cán vạch đích!
+            </span>
+            <span className="race-end-banner-sub">
+              {myRaceFinished
+                ? 'Đang chờ các tay đua còn lại hoàn thành'
+                : 'Hãy cán vạch đích trước khi hết giờ!'}
+            </span>
+          </div>
+          <div className="race-end-timer tabular-nums">{raceEndCountdown.remainingSec}s</div>
+        </div>
+      )}
+
       {isInGameOrLobby && toasts.length > 0 && (
         <div className="toast-container" aria-live="polite">
           {toasts.map((t) => (
@@ -258,7 +288,7 @@ export function App() {
         visible={showHUD}
         isGarageOpen={garageOpen}
         isLobbyOpen={appState === 'LOBBY'}
-        isSpectating={activeSpectateId !== null}
+        isSpectating={activeSpectateId !== null || myRaceFinished || raceEnded}
         telemetry={telemetry}
         controlMode={settings.controlMode}
         transmissionMode={settings.transmissionMode}
@@ -274,7 +304,7 @@ export function App() {
         collapsed={leaderboardCollapsed}
         shiftedByAdmin={adminState.isUnlocked}
         mode={roomInfo?.mode || 'FREE_ROAM'}
-        raceFinished={raceFinished}
+        raceFinished={raceEnded}
         entries={leaderboard}
         activeSpectateId={activeSpectateId}
         onToggleCollapse={() => setLeaderboardCollapsed((c) => !c)}
@@ -282,10 +312,14 @@ export function App() {
       />
 
       <SpectateBar
-        visible={isPlayingActive && !garageOpen}
+        visible={isPlayingActive && !garageOpen && !raceEnded}
         targets={spectateTargets}
         activeTargetId={activeSpectateId}
-        raceFinished={raceFinished}
+        raceFinished={myRaceFinished}
+        canReturnToCar={!myRaceFinished}
+        hotkeysDisabled={garageOpen || settingsOpen}
+        camName={telemetry.camName}
+        onCycleCamera={() => engineRef.current?.cycleCamera()}
         onSelectTarget={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
       />
 

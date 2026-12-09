@@ -15,6 +15,7 @@ type MapId = 'mountain' | 'circuit' | 'drag';
 const VALID_MAP_IDS = new Set<MapId>(['mountain', 'circuit', 'drag']);
 const DEFAULT_MAP_ID: MapId = 'mountain';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'rally_admin_2026';
+const RACE_FINISH_COUNTDOWN_SEC = 20;
 
 interface ServerPlayerData {
   id: string;
@@ -40,9 +41,15 @@ interface RoomState {
   id: string;
   mode: 'FREE_ROAM' | 'RACE';
   mapId: MapId;
-  status: 'FREE_ROAM' | 'WAITING' | 'RACING';
+  status: 'FREE_ROAM' | 'WAITING' | 'RACING' | 'FINISHED';
   hostId: string;
   players: Map<string, ServerPlayerData>;
+  raceStartAtMs: number | null;
+  firstFinisherId: string | null;
+  firstFinisherName: string | null;
+  raceEndDeadlineMs: number | null;
+  raceEndTimer: ReturnType<typeof setTimeout> | null;
+  raceEnded: boolean;
 }
 
 interface LobbyRoomSummary {
@@ -53,6 +60,19 @@ interface LobbyRoomSummary {
   playerCount: number;
   maxPlayers: number;
   status: 'WAITING' | 'RACING';
+}
+
+interface RaceEndedResultItem {
+  id: string;
+  name: string;
+  color: string;
+  isHost: boolean;
+  speedKmh: number;
+  progress: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+  statusText: string | null;
+  rank: number;
 }
 
 function sanitizeName(rawName: unknown): string {
@@ -128,7 +148,7 @@ function getRoomsList(): LobbyRoomSummary[] {
       mapId: room.mapId,
       playerCount: room.players.size,
       maxPlayers: MAX_PLAYERS_PER_ROOM,
-      status: room.status === 'RACING' ? 'RACING' : 'WAITING',
+      status: room.status === 'RACING' || room.status === 'FINISHED' ? 'RACING' : 'WAITING',
     });
   }
   return list;
@@ -136,6 +156,110 @@ function getRoomsList(): LobbyRoomSummary[] {
 
 function broadcastRoomsList(io: Server): void {
   io.emit('rooms_list', getRoomsList());
+}
+
+function clearRoomRaceTimer(room: RoomState): void {
+  if (room.raceEndTimer) {
+    clearTimeout(room.raceEndTimer);
+    room.raceEndTimer = null;
+  }
+}
+
+function areAllPlayersFinished(room: RoomState): boolean {
+  if (room.players.size === 0) return false;
+  for (const player of room.players.values()) {
+    if (!player.finished) return false;
+  }
+  return true;
+}
+
+function buildRaceResults(room: RoomState): RaceEndedResultItem[] {
+  const entries: RaceEndedResultItem[] = Array.from(room.players.values()).map((p) => {
+    const color =
+      typeof p.carConfig?.color === 'string' && p.carConfig.color ? p.carConfig.color : '#d62828';
+    return {
+      id: p.id,
+      name: p.name,
+      color,
+      isHost: p.id === room.hostId,
+      speedKmh: Math.abs(Math.round((p.speed || 0) * 3.6)),
+      progress: p.finished ? 1 : Math.min(1, Math.max(0, Number(p.progress) || 0)),
+      finished: Boolean(p.finished),
+      finishTimeMs:
+        p.finished && typeof p.finishTimeMs === 'number' ? p.finishTimeMs : null,
+      statusText: p.finished ? null : 'Chưa xong',
+      rank: 0,
+    };
+  });
+
+  entries.sort((a, b) => {
+    if (a.finished !== b.finished) return a.finished ? -1 : 1;
+    if (a.finished && b.finished) {
+      const ta = a.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
+      const tb = b.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
+      if (ta !== tb) return ta - tb;
+    }
+    if (Math.abs(b.progress - a.progress) > 0.0001) return b.progress - a.progress;
+    return b.speedKmh - a.speedKmh;
+  });
+
+  entries.forEach((entry, idx) => {
+    entry.rank = idx + 1;
+  });
+
+  return entries;
+}
+
+function finishRace(room: RoomState, io: Server, reason: 'timeout' | 'all_finished'): void {
+  if (room.mode !== 'RACE' || room.raceEnded) return;
+  room.raceEnded = true;
+  clearRoomRaceTimer(room);
+  room.raceEndDeadlineMs = null;
+  room.status = 'FINISHED';
+
+  const results = buildRaceResults(room);
+  io.to(room.id).emit('race_ended', {
+    roomId: room.id,
+    reason,
+    results,
+  });
+  broadcastRoomsList(io);
+}
+
+function handlePlayerCrossedFinish(
+  room: RoomState,
+  player: ServerPlayerData,
+  io: Server
+): void {
+  if (room.mode !== 'RACE' || room.status !== 'RACING' || room.raceEnded) return;
+
+  if (!room.firstFinisherId) {
+    room.firstFinisherId = player.id;
+    room.firstFinisherName = player.name;
+  }
+
+  if (areAllPlayersFinished(room)) {
+    finishRace(room, io, 'all_finished');
+    return;
+  }
+
+  if (!room.raceEndTimer) {
+    const endTimeMs = Date.now() + RACE_FINISH_COUNTDOWN_SEC * 1000;
+    room.raceEndDeadlineMs = endTimeMs;
+
+    io.to(room.id).emit('race_countdown_end', {
+      roomId: room.id,
+      finisherId: room.firstFinisherId,
+      finisherName: room.firstFinisherName || player.name,
+      countdownSec: RACE_FINISH_COUNTDOWN_SEC,
+      endTimeMs,
+    });
+
+    room.raceEndTimer = setTimeout(() => {
+      room.raceEndTimer = null;
+      finishRace(room, io, 'timeout');
+    }, RACE_FINISH_COUNTDOWN_SEC * 1000);
+  }
 }
 
 function leaveCurrentRoom(socket: Socket, io?: Server): void {
@@ -147,6 +271,7 @@ function leaveCurrentRoom(socket: Socket, io?: Server): void {
     const playerName = leavingPlayer?.name || 'Racer';
     room.players.delete(socket.id);
     if (room.players.size === 0) {
+      clearRoomRaceTimer(room);
       rooms.delete(roomId);
     } else {
       let newHostId: string | null = null;
@@ -167,6 +292,17 @@ function leaveCurrentRoom(socket: Socket, io?: Server): void {
         newHostName,
         status: room.status,
       });
+
+      if (
+        io &&
+        room.mode === 'RACE' &&
+        room.status === 'RACING' &&
+        !room.raceEnded &&
+        room.firstFinisherId &&
+        areAllPlayersFinished(room)
+      ) {
+        finishRace(room, io, 'all_finished');
+      }
     }
   }
   socket.leave(roomId);
@@ -259,6 +395,12 @@ async function startServer(): Promise<void> {
           status: mode === 'RACE' ? 'WAITING' : 'FREE_ROAM',
           hostId: socket.id,
           players: new Map(),
+          raceStartAtMs: null,
+          firstFinisherId: null,
+          firstFinisherName: null,
+          raceEndDeadlineMs: null,
+          raceEndTimer: null,
+          raceEnded: false,
         };
         rooms.set(targetRoomId, room);
       } else {
@@ -270,9 +412,9 @@ async function startServer(): Promise<void> {
             });
             return;
           }
-          if (room.mode === 'RACE' && room.status === 'RACING') {
+          if (room.mode === 'RACE' && room.status !== 'WAITING') {
             socket.emit('join_error', {
-              message: `Phòng đua "${targetRoomId}" đã xuất phát và bị khóa.`,
+              message: `Phòng đua "${targetRoomId}" đã xuất phát hoặc đã kết thúc.`,
             });
             return;
           }
@@ -293,6 +435,12 @@ async function startServer(): Promise<void> {
               status: 'FREE_ROAM',
               hostId: socket.id,
               players: new Map(),
+              raceStartAtMs: null,
+              firstFinisherId: null,
+              firstFinisherName: null,
+              raceEndDeadlineMs: null,
+              raceEndTimer: null,
+              raceEnded: false,
             };
             rooms.set(newId, room);
           }
@@ -357,7 +505,14 @@ async function startServer(): Promise<void> {
       if (room.mode !== 'RACE' || room.status !== 'WAITING') return;
       if (room.hostId !== socket.id) return;
 
+      clearRoomRaceTimer(room);
       room.status = 'RACING';
+      room.raceEnded = false;
+      room.firstFinisherId = null;
+      room.firstFinisherName = null;
+      room.raceEndDeadlineMs = null;
+      room.raceStartAtMs = Date.now() + 3000;
+
       const slots: Record<string, number> = {};
       let idx = 0;
       for (const [playerId, player] of room.players.entries()) {
@@ -388,7 +543,7 @@ async function startServer(): Promise<void> {
       if (!roomId || !data) return;
       const room = rooms.get(roomId);
       const player = room?.players.get(socket.id);
-      if (!player) return;
+      if (!room || !player) return;
 
       player.x = Number(data.x) || 0;
       player.y = Number(data.y) || 0;
@@ -399,9 +554,32 @@ async function startServer(): Promise<void> {
       player.qw = data.qw !== undefined ? Number(data.qw) : 1;
       player.gear = typeof data.gear === 'number' ? data.gear : player.gear;
       player.speed = Number(data.speed) || 0;
-      if (typeof data.progress === 'number') player.progress = data.progress;
-      if (typeof data.finished === 'boolean') player.finished = data.finished;
-      if (typeof data.finishTimeMs === 'number') player.finishTimeMs = data.finishTimeMs;
+
+      let justFinished = false;
+
+      if (room.mode === 'RACE') {
+        if (!player.finished && room.status === 'RACING' && !room.raceEnded) {
+          if (typeof data.progress === 'number') {
+            player.progress = Math.min(1, Math.max(0, data.progress));
+          }
+          if (data.finished === true) {
+            player.finished = true;
+            player.progress = 1;
+            if (typeof data.finishTimeMs === 'number' && Number.isFinite(data.finishTimeMs)) {
+              player.finishTimeMs = Math.max(0, Math.round(data.finishTimeMs));
+            } else if (room.raceStartAtMs !== null) {
+              player.finishTimeMs = Math.max(0, Date.now() - room.raceStartAtMs);
+            } else {
+              player.finishTimeMs = 0;
+            }
+            justFinished = true;
+          }
+        }
+      } else {
+        if (typeof data.progress === 'number') player.progress = data.progress;
+        if (typeof data.finished === 'boolean') player.finished = data.finished;
+        if (typeof data.finishTimeMs === 'number') player.finishTimeMs = data.finishTimeMs;
+      }
 
       socket.to(roomId).emit('player_moved', {
         id: socket.id,
@@ -418,6 +596,10 @@ async function startServer(): Promise<void> {
         finished: player.finished,
         finishTimeMs: player.finishTimeMs,
       });
+
+      if (justFinished) {
+        handlePlayerCrossedFinish(room, player, io);
+      }
     });
 
     socket.on('update_car', (carConfig: Record<string, unknown> | undefined) => {

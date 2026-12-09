@@ -26,6 +26,7 @@ export interface InputManagerOptions {
   getCar: () => THREE.Group;
   getSurfaceInfo: (x: number, z: number) => SurfaceInfo;
   isControlLocked: () => boolean;
+  isSpectating?: () => boolean;
   isGarageOpen: () => boolean;
   isSettingsOpen: () => boolean;
   onOpenSettings: () => void;
@@ -207,6 +208,12 @@ export class InputManager implements CarInputProvider {
     this.releasePointerLock();
   }
 
+  public setCameraMode(mode: CameraMode): void {
+    this.camMode = mode;
+    this.camBlend = 0;
+    this.options.onCameraModeChange?.(this.camMode, CAM_NAMES[this.camMode]);
+  }
+
   public cycleCameraMode(): void {
     this.camMode = ((this.camMode + 1) % 3) as CameraMode;
     this.camBlend = 0;
@@ -285,7 +292,7 @@ export class InputManager implements CarInputProvider {
     const car = overrideTarget || this.options.getCar();
     car.updateMatrixWorld();
 
-    const activeCamMode: CameraMode = overrideTarget ? 0 : this.camMode;
+    const activeCamMode: CameraMode = this.camMode;
 
     if (activeCamMode === 0) {
       this.tmpOffset.set(0, 4.2, -9.8).applyAxisAngle(UP, car.rotation.y);
@@ -444,7 +451,7 @@ export class InputManager implements CarInputProvider {
         this.options.onCloseSettings();
       } else if (this.options.isGarageOpen()) {
         this.options.onCloseGarage();
-      } else if (!this.options.isControlLocked()) {
+      } else if (!this.options.isControlLocked() || this.options.isSpectating?.()) {
         this.clearInputs();
         this.releasePointerLock();
         this.options.onOpenSettings();
@@ -457,6 +464,19 @@ export class InputManager implements CarInputProvider {
       this.options.isGarageOpen() ||
       this.options.isSettingsOpen()
     ) {
+      if (
+        this.options.isSpectating?.() &&
+        !this.options.isGarageOpen() &&
+        !this.options.isSettingsOpen() &&
+        !e.repeat
+      ) {
+        if (e.code === this.keyBindings.camera) {
+          e.preventDefault();
+          this.cycleCameraMode();
+        } else if (e.code === 'KeyL' && !this.isKeyBound('KeyL')) {
+          this.options.onToggleLeaderboard?.();
+        }
+      }
       return;
     }
 

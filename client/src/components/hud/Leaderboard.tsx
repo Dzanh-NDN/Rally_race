@@ -15,14 +15,15 @@ export interface LeaderboardProps {
 }
 
 function formatRaceTime(ms: number): string {
-  const totalTenths = Math.max(0, Math.floor(ms / 100));
-  const tenths = totalTenths % 10;
-  const totalSeconds = Math.floor(totalTenths / 10);
+  const safeMs = Math.max(0, Math.round(ms));
+  const centis = Math.floor((safeMs % 1000) / 10);
+  const totalSeconds = Math.floor(safeMs / 1000);
   const seconds = totalSeconds % 60;
   const minutes = Math.floor(totalSeconds / 60);
   const mm = String(minutes).padStart(2, '0');
   const ss = String(seconds).padStart(2, '0');
-  return `${mm}:${ss}.${tenths}`;
+  const cc = String(centis).padStart(2, '0');
+  return `${mm}:${ss}.${cc}`;
 }
 
 export const Leaderboard: React.FC<LeaderboardProps> = ({
@@ -66,12 +67,25 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
       {!collapsed && (
         <ul className="leaderboard-list">
           {entries.map((entry) => {
-            const canSpectate = !entry.isMe;
+            const canSpectate = !entry.isMe && (!isRace || (!raceFinished && !entry.finished));
             const isBeingWatched = activeSpectateId === entry.id;
             const finishedText =
               typeof entry.finishTimeMs === 'number'
                 ? formatRaceTime(entry.finishTimeMs)
                 : 'Về đích';
+            const isDnf = isRace && raceFinished && !entry.finished;
+
+            let rightText: string;
+            if (!isRace) {
+              rightText = `${entry.speedKmh} km/h`;
+            } else if (entry.finished) {
+              rightText = finishedText;
+            } else if (raceFinished) {
+              rightText = entry.statusText || 'Chưa xong';
+            } else {
+              rightText = `${Math.round(entry.progress * 100)}%`;
+            }
+
             return (
               <li
                 key={entry.id}
@@ -93,12 +107,8 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
                   </span>
                   {isBeingWatched && <Eye size={12} color="#ffcc80" />}
                 </div>
-                <div className="leaderboard-right tabular-nums">
-                  {isRace
-                    ? entry.finished
-                      ? finishedText
-                      : `${Math.round(entry.progress * 100)}%`
-                    : `${entry.speedKmh} km/h`}
+                <div className={`leaderboard-right tabular-nums ${isDnf ? 'leaderboard-dnf' : ''}`}>
+                  {rightText}
                 </div>
               </li>
             );

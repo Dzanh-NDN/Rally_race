@@ -1072,3 +1072,100 @@
   padding: 0 4px;
   white-space: nowrap;
 }
+
+.leaderboard-dnf {
+  color: #ff8a65;
+  font-weight: 700;
+}
+
+.spectate-key-hint {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffcc80;
+}
+
+.spectate-cam-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 183, 77, 0.35);
+  border-radius: 7px;
+  background: rgba(255, 183, 77, 0.14);
+  color: #ffcc80;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.spectate-cam-btn:hover {
+  background: rgba(255, 183, 77, 0.25);
+}
+
+/* 20s Finish Countdown Banner */
+.race-end-banner {
+  position: fixed;
+  top: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 16px;
+  border-radius: 12px;
+  background: rgba(22, 15, 12, 0.92);
+  border: 1.5px solid rgba(255, 183, 77, 0.65);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+  color: #f5efe8;
+  pointer-events: none;
+}
+
+.race-end-banner.urgent {
+  border-color: rgba(255, 82, 82, 0.9);
+  background: rgba(56, 14, 14, 0.94);
+}
+
+.race-end-banner-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.race-end-banner-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffcc80;
+}
+
+.race-end-banner.urgent .race-end-banner-title {
+  color: #ffab91;
+}
+
+.race-end-banner-sub {
+  font-size: 11.5px;
+  color: #e0d4c8;
+}
+
+.race-end-timer {
+  min-width: 48px;
+  text-align: center;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(239, 108, 0, 0.28);
+  border: 1px solid rgba(255, 183, 77, 0.5);
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 800;
+  color: #ffcc80;
+}
+
+.race-end-banner.urgent .race-end-timer {
+  background: rgba(211, 47, 47, 0.45);
+  border-color: rgba(255, 138, 128, 0.8);
+  color: #fff;
+}

@@ -10,6 +10,7 @@ import {
   MapId,
   normalizeMapId,
   PlayerState,
+  RaceEndReason,
   RoomInfo,
   RoomMode,
   SpectateTarget,
@@ -25,6 +26,12 @@ import { SoundSynth } from './SoundSynth';
 import { createWorld, WorldInstance } from './WorldBuilder';
 
 export type ScreenPhase = 'menu' | 'lobby' | 'countdown' | 'racing';
+
+export interface RaceCountdownBannerData {
+  finisherId: string;
+  finisherName: string;
+  remainingSec: number;
+}
 
 export interface GameEngineCallbacks {
   onTelemetry?: (data: TelemetryData) => void;
@@ -43,6 +50,8 @@ export interface GameEngineCallbacks {
   onSpectateTargetsChange?: (targets: SpectateTarget[], activeId: string | null) => void;
   onToggleLeaderboard?: () => void;
   onRaceFinished?: () => void;
+  onRaceCountdownEnd?: (data: RaceCountdownBannerData | null) => void;
+  onRaceEnded?: (reason: RaceEndReason) => void;
 }
 
 const FOG_COLOR = 0xecd2ae;
@@ -87,6 +96,8 @@ export class GameEngine {
   private settingsOpen = false;
   private roomInfo: RoomInfo | null = null;
   private spectateTargetId: string | null = null;
+  private lastSpectateCamTargetId: string | null = null;
+  private preSpectateCamMode: CameraMode = 0;
   private currentTuning: CarTuningConfig;
 
   private orbitAngle = 0.75;
@@ -102,6 +113,11 @@ export class GameEngine {
     startTimeMs: null as number | null,
     finishTimeMs: null as number | null,
   };
+
+  private raceEnded = false;
+  private finalRaceResults: LeaderboardEntry[] | null = null;
+  private raceEndCountdownTimer: number | null = null;
+  private raceEndDeadlinePerfMs: number | null = null;
 
   private countdownTimer: number | null = null;
   private rafId = 0;
@@ -181,7 +197,12 @@ export class GameEngine {
       camera: this.camera,
       getCar: () => this.carCtrl.car,
       getSurfaceInfo: (x, z) => this.world.getSurfaceInfo(x, z),
-      isControlLocked: () => this.phase !== 'racing' || this.spectateTargetId !== null,
+      isControlLocked: () =>
+        this.phase !== 'racing' ||
+        this.spectateTargetId !== null ||
+        this.raceLapState.finished ||
+        this.raceEnded,
+      isSpectating: () => this.phase === 'racing' && this.spectateTargetId !== null,
       isGarageOpen: () => this.garageOpen,
       isSettingsOpen: () => this.settingsOpen,
       onOpenSettings: () => this.setSettingsOpen(true),
@@ -190,12 +211,22 @@ export class GameEngine {
       onCloseGarage: () => this.setGarageOpen(false, false),
       onResetCar: () => this.resetCarOnTrack(),
       onShiftUp: () => {
-        if (this.phase === 'racing' && !this.spectateTargetId) {
+        if (
+          this.phase === 'racing' &&
+          !this.spectateTargetId &&
+          !this.raceLapState.finished &&
+          !this.raceEnded
+        ) {
           this.carCtrl.shiftUp();
         }
       },
       onShiftDown: () => {
-        if (this.phase === 'racing' && !this.spectateTargetId) {
+        if (
+          this.phase === 'racing' &&
+          !this.spectateTargetId &&
+          !this.raceLapState.finished &&
+          !this.raceEnded
+        ) {
           this.carCtrl.shiftDown();
         }
       },
@@ -203,6 +234,9 @@ export class GameEngine {
         this.clock.getDelta();
       },
       onCameraModeChange: (mode, name) => {
+        if (this.spectateTargetId) {
+          this.socketService.setRemoteNameplateVisible(this.spectateTargetId, mode === 0);
+        }
         this.latestTelemetry = { ...this.latestTelemetry, camMode: mode, camName: name };
         this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
       },
@@ -220,7 +254,12 @@ export class GameEngine {
         this.callbacks.onJoinLoadingChange?.(false);
         this.callbacks.onClearToasts?.();
         this.resetRaceLapState();
+        this.stopRaceEndCountdown();
+        this.raceEnded = false;
+        this.finalRaceResults = null;
         this.spectateTargetId = null;
+        this.lastSpectateCamTargetId = null;
+        this.carCtrl.car.visible = true;
 
         const resolvedMapId = normalizeMapId(mapId);
         this.rebuildWorld(resolvedMapId);
@@ -259,7 +298,12 @@ export class GameEngine {
       },
       onPlayerLeft: ({ playerId, playerName, newHostName }) => {
         if (this.spectateTargetId === playerId) {
-          this.setSpectateTarget(null);
+          if (this.raceLapState.finished && !this.raceEnded) {
+            const nextIds = this.getActiveSpectateIds();
+            this.setSpectateTarget(nextIds[0] || null);
+          } else {
+            this.setSpectateTarget(null);
+          }
         }
         this.callbacks.onToast?.(`${playerName} đã rời phòng`, 'leave');
         if (newHostName) {
@@ -289,9 +333,62 @@ export class GameEngine {
         );
         this.startCountdown(countdownSec);
       },
+      onPlayerFinished: ({ playerId }) => {
+        if (this.spectateTargetId === playerId) {
+          const nextIds = this.getActiveSpectateIds();
+          this.setSpectateTarget(nextIds[0] || null);
+        }
+        this.syncLeaderboardAndSpectate();
+      },
+      onRaceCountdownEnd: (payload) => {
+        this.startRaceEndCountdown(payload.finisherId, payload.finisherName, payload.countdownSec);
+      },
+      onRaceEnded: (payload) => {
+        this.raceEnded = true;
+        this.stopRaceEndCountdown();
+        this.setGarageOpen(false, false);
+        this.inputManager.clearInputs();
+        this.inputManager.releasePointerLock();
+        this.sound.stopDrivingSounds();
+
+        if (this.lastSpectateCamTargetId) {
+          this.socketService.setRemoteNameplateVisible(this.lastSpectateCamTargetId, true);
+          this.lastSpectateCamTargetId = null;
+        }
+        this.spectateTargetId = null;
+
+        const myId = this.socketService.getMyPlayerId();
+        this.finalRaceResults = (payload.results || []).map((item) => ({
+          id: item.id,
+          name: item.name,
+          color: item.color || '#d62828',
+          isHost: item.isHost,
+          isMe: item.id === myId,
+          speedKmh: item.speedKmh,
+          progress: item.progress,
+          finished: item.finished,
+          finishTimeMs: item.finishTimeMs,
+          statusText: item.finished ? null : item.statusText || 'Chưa xong',
+          rank: item.rank,
+        }));
+
+        this.callbacks.onLeaderboardChange?.(this.finalRaceResults);
+        this.callbacks.onSpectateTargetsChange?.([], null);
+        this.callbacks.onRaceEnded?.(payload.reason);
+        this.callbacks.onToast?.(
+          payload.reason === 'all_finished'
+            ? '🏁 Tất cả tay đua đã về đích! Cuộc đua kết thúc.'
+            : '⏱️ Hết 20 giây! Cuộc đua đã kết thúc.',
+          'host'
+        );
+      },
       onJoinError: (message) => {
         this.callbacks.onJoinLoadingChange?.(false);
         this.resetRaceLapState();
+        this.stopRaceEndCountdown();
+        this.raceEnded = false;
+        this.finalRaceResults = null;
+        this.carCtrl.car.visible = true;
         this.callbacks.onClearToasts?.();
         this.sound.stopDrivingSounds();
         this.roomInfo = null;
@@ -411,7 +508,57 @@ export class GameEngine {
     this.raceLapState.finishTimeMs = null;
   }
 
+  private stopRaceEndCountdown(): void {
+    if (this.raceEndCountdownTimer !== null) {
+      window.clearInterval(this.raceEndCountdownTimer);
+      this.raceEndCountdownTimer = null;
+    }
+    this.raceEndDeadlinePerfMs = null;
+    this.callbacks.onRaceCountdownEnd?.(null);
+  }
+
+  private startRaceEndCountdown(finisherId: string, finisherName: string, countdownSec: number): void {
+    this.stopRaceEndCountdown();
+    const safeSec = Math.max(1, Math.round(countdownSec || 20));
+    this.raceEndDeadlinePerfMs = performance.now() + safeSec * 1000;
+
+    const myId = this.socketService.getMyPlayerId();
+    if (finisherId !== myId) {
+      this.callbacks.onToast?.(
+        `🏁 ${finisherName} đã về đích! Còn ${safeSec} giây để hoàn thành!`,
+        'host'
+      );
+    }
+
+    const emitRemaining = () => {
+      if (this.destroyed || this.raceEnded || this.raceEndDeadlinePerfMs === null) return;
+      const remainingMs = Math.max(0, this.raceEndDeadlinePerfMs - performance.now());
+      const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+      this.callbacks.onRaceCountdownEnd?.({
+        finisherId,
+        finisherName,
+        remainingSec,
+      });
+    };
+
+    emitRemaining();
+    this.raceEndCountdownTimer = window.setInterval(emitRemaining, 200);
+  }
+
   private placeCarAtGridSlot(slotIndex: number): void {
+    this.stopRaceEndCountdown();
+    this.raceEnded = false;
+    this.finalRaceResults = null;
+    if (this.lastSpectateCamTargetId) {
+      this.socketService.setRemoteNameplateVisible(this.lastSpectateCamTargetId, true);
+      this.lastSpectateCamTargetId = null;
+    }
+    if (this.spectateTargetId) {
+      this.spectateTargetId = null;
+      this.inputManager.setCameraMode(this.preSpectateCamMode);
+    }
+    this.carCtrl.car.visible = true;
+
     const spawn = this.world.getGridSpawn(slotIndex);
     this.carCtrl.teleportTo(spawn);
     this.inputManager.resetSteer();
@@ -468,6 +615,29 @@ export class GameEngine {
     tick();
   }
 
+  private getActiveSpectateIds(): string[] {
+    const playersMap = this.socketService.getRoomPlayersSnapshot();
+    const myId = this.socketService.getMyPlayerId();
+    const isRace = this.roomInfo?.mode === 'RACE';
+    return Object.values(playersMap)
+      .filter((p) => p.id !== myId && (!isRace || !p.finished))
+      .sort((a, b) => (b.progress || 0) - (a.progress || 0))
+      .map((p) => p.id);
+  }
+
+  private enterFinishedSpectatorMode(): void {
+    if (this.raceEnded) return;
+    const activeIds = this.getActiveSpectateIds();
+    if (activeIds.length > 0) {
+      this.preSpectateCamMode = this.inputManager.getCameraMode();
+      // Chuyển camera sang góc nhìn POV buồng lái (mode 2) khi sang chế độ khán giả
+      this.inputManager.setCameraMode(2);
+      this.setSpectateTarget(activeIds[0]);
+    } else {
+      this.setSpectateTarget(null);
+    }
+  }
+
   private updateOrbitCamera(dt: number, speed = 0.48): void {
     this.orbitAngle += dt * speed;
     const carPos = this.carCtrl.car.position;
@@ -496,9 +666,16 @@ export class GameEngine {
   }
 
   private syncLeaderboardAndSpectate(): void {
+    if (this.raceEnded && this.finalRaceResults) {
+      this.callbacks.onLeaderboardChange?.(this.finalRaceResults);
+      this.callbacks.onSpectateTargetsChange?.([], null);
+      return;
+    }
+
     const playersMap = this.socketService.getRoomPlayersSnapshot();
     const myId = this.socketService.getMyPlayerId();
     const hostId = this.socketService.getRoomHostId();
+    const isRace = this.roomInfo?.mode === 'RACE';
     const entries: LeaderboardEntry[] = [];
     const targets: SpectateTarget[] = [];
 
@@ -530,10 +707,11 @@ export class GameEngine {
         progress,
         finished,
         finishTimeMs,
+        statusText: null,
         rank: 0,
       });
 
-      if (!isMe) {
+      if (!isMe && (!isRace || !finished)) {
         targets.push({
           id: p.id,
           name: p.name || 'Racer',
@@ -587,7 +765,7 @@ export class GameEngine {
       this.sound.stopDrivingSounds();
     } else if (this.spectateTargetId) {
       const targetMesh = this.socketService.getRemotePlayerMesh(this.spectateTargetId);
-      if (targetMesh) {
+      if (targetMesh && targetMesh.visible) {
         this.inputManager.updateCamera(false, dt, null, targetMesh);
         this.sun.position.set(
           targetMesh.position.x + 40,
@@ -596,9 +774,13 @@ export class GameEngine {
         );
         this.sun.target.position.copy(targetMesh.position);
       } else {
-        this.setSpectateTarget(null);
+        const nextIds = this.getActiveSpectateIds();
+        this.setSpectateTarget(nextIds[0] || null);
       }
       this.sound.stopDrivingSounds();
+    } else if (this.raceLapState.finished || this.raceEnded) {
+      this.sound.stopDrivingSounds();
+      this.updateOrbitCamera(dt, 0.22);
     } else {
       const hud = this.carCtrl.update(dt, this.inputManager);
       const inputs = this.inputManager.getInputs();
@@ -640,7 +822,7 @@ export class GameEngine {
       });
 
       let justFinished = false;
-      if (this.raceLapState.active && !this.raceLapState.finished) {
+      if (this.raceLapState.active && !this.raceLapState.finished && !this.raceEnded) {
         const roadInfo = this.world.getClosestRoadInfo(
           this.carCtrl.car.position.x,
           this.carCtrl.car.position.z
@@ -657,6 +839,12 @@ export class GameEngine {
             ? Math.max(0, Math.round(performance.now() - this.raceLapState.startTimeMs))
             : null;
           justFinished = true;
+
+          // Ẩn mô hình 3D xe của người đã về đích và khóa điều khiển lái
+          this.carCtrl.car.visible = false;
+          this.inputManager.clearInputs();
+          this.inputManager.releasePointerLock();
+          this.sound.stopDrivingSounds();
           this.sound.playFinishBell();
           this.callbacks.onToast?.(
             this.world.isOpenTrack
@@ -672,7 +860,9 @@ export class GameEngine {
         const car = this.carCtrl.car;
         const netState = this.carCtrl.getNetworkState();
         const lapProgress = this.raceLapState.active
-          ? Math.min(1, Math.max(0, this.raceLapState.totalProgress / this.raceLapState.targetProgress))
+          ? this.raceLapState.finished
+            ? 1
+            : Math.min(1, Math.max(0, this.raceLapState.totalProgress / this.raceLapState.targetProgress))
           : 0;
         this.socketService.sendPlayerState(
           {
@@ -694,6 +884,7 @@ export class GameEngine {
       }
 
       if (justFinished) {
+        this.enterFinishedSpectatorMode();
         this.syncLeaderboardAndSpectate();
       }
     }
@@ -739,11 +930,7 @@ export class GameEngine {
 
   private startLoop(): void {
     this.stopLoop();
-    if (this.isSoftwareGl) {
-      this.rafId = window.requestAnimationFrame(this.stepFrame);
-    } else {
-      this.rafId = window.requestAnimationFrame(this.stepFrame);
-    }
+    this.rafId = window.requestAnimationFrame(this.stepFrame);
   }
 
   private stopLoop(): void {
@@ -781,13 +968,22 @@ export class GameEngine {
     this.sound.unlock();
     this.socketService.leaveRoom();
     this.stopCountdown();
+    this.stopRaceEndCountdown();
+    this.raceEnded = false;
+    this.finalRaceResults = null;
     this.setGarageOpen(false);
     this.setSettingsOpen(false);
+    if (this.lastSpectateCamTargetId) {
+      this.socketService.setRemoteNameplateVisible(this.lastSpectateCamTargetId, true);
+      this.lastSpectateCamTargetId = null;
+    }
     this.spectateTargetId = null;
+    this.inputManager.setCameraMode(this.preSpectateCamMode);
     this.inputManager.exitToMenu();
     if (this.currentMapId !== 'mountain') {
       this.rebuildWorld('mountain');
     }
+    this.carCtrl.car.visible = true;
     this.carCtrl.teleportTo(this.world.getFreeRoamSpawn());
     this.resetRaceLapState();
     this.sound.stopDrivingSounds();
@@ -814,7 +1010,14 @@ export class GameEngine {
   }
 
   public resetCarOnTrack(): void {
-    if (this.phase !== 'racing' || this.spectateTargetId) return;
+    if (
+      this.phase !== 'racing' ||
+      this.spectateTargetId ||
+      this.raceLapState.finished ||
+      this.raceEnded
+    ) {
+      return;
+    }
     const info = this.world.getClosestRoadInfo(
       this.carCtrl.car.position.x,
       this.carCtrl.car.position.z
@@ -825,7 +1028,7 @@ export class GameEngine {
   }
 
   public setGarageOpen(open: boolean, requestLock = true): void {
-    if (this.phase !== 'racing' && open) return;
+    if ((this.phase !== 'racing' || this.raceLapState.finished || this.raceEnded) && open) return;
     if (this.garageOpen === open) return;
     this.garageOpen = open;
     this.clock.getDelta();
@@ -855,7 +1058,13 @@ export class GameEngine {
       this.sound.stopDrivingSounds();
     } else {
       this.clock.getDelta();
-      if (requestLock && this.phase === 'racing') {
+      if (
+        requestLock &&
+        this.phase === 'racing' &&
+        !this.raceLapState.finished &&
+        !this.raceEnded &&
+        !this.spectateTargetId
+      ) {
         this.inputManager.requestPointerLockIfMouse();
       }
     }
@@ -925,15 +1134,32 @@ export class GameEngine {
   }
 
   public setSpectateTarget(playerId: string | null): void {
+    if (playerId === null && this.raceLapState.finished && !this.raceEnded) {
+      const activeIds = this.getActiveSpectateIds();
+      if (activeIds.length > 0) {
+        return;
+      }
+    }
+
+    if (this.lastSpectateCamTargetId && this.lastSpectateCamTargetId !== playerId) {
+      this.socketService.setRemoteNameplateVisible(this.lastSpectateCamTargetId, true);
+    }
+
     this.spectateTargetId = playerId;
+    this.lastSpectateCamTargetId = playerId;
+
     if (playerId) {
       this.inputManager.clearInputs();
       this.inputManager.releasePointerLock();
+      this.socketService.setRemoteNameplateVisible(
+        playerId,
+        this.inputManager.getCameraMode() === 0
+      );
       const targetMesh = this.socketService.getRemotePlayerMesh(playerId);
       if (targetMesh) {
         this.inputManager.updateCamera(true, 0, null, targetMesh);
       }
-    } else {
+    } else if (!this.raceLapState.finished && !this.raceEnded) {
       this.inputManager.updateCamera(true, 0, this.carCtrl.state);
     }
     this.syncLeaderboardAndSpectate();
@@ -950,6 +1176,8 @@ export class GameEngine {
 
   public teleportToFinish(): void {
     if (typeof window === 'undefined' || !window.adminState?.isUnlocked) return;
+    if (this.raceLapState.finished || this.raceEnded) return;
+
     const finishSpawn = this.world.getFinishLineSpawn(10);
     this.carCtrl.teleportTo(finishSpawn);
     this.inputManager.resetSteer();
@@ -957,10 +1185,17 @@ export class GameEngine {
 
     if (this.raceLapState.active && !this.raceLapState.finished) {
       this.raceLapState.prevU = finishSpawn.u;
-      this.raceLapState.totalProgress = Math.max(
-        0,
-        this.raceLapState.targetProgress - 10 / this.world.curveLength
-      );
+      if (this.world.isOpenTrack) {
+        this.raceLapState.totalProgress = Math.max(
+          0,
+          this.raceLapState.targetProgress - 10 / this.world.curveLength
+        );
+      } else {
+        this.raceLapState.totalProgress = Math.max(
+          0,
+          this.raceLapState.targetProgress - 10 / this.world.curveLength
+        );
+      }
     }
 
     if (this.socketService.isConnected()) {
@@ -996,6 +1231,7 @@ export class GameEngine {
   public dispose(): void {
     this.destroyed = true;
     this.stopCountdown();
+    this.stopRaceEndCountdown();
     this.stopLoop();
     this.resizeObserver?.disconnect();
     window.removeEventListener('pointerdown', this.unlockAudioOnce);

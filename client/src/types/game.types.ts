@@ -2,11 +2,12 @@ export type AppState = 'MENU' | 'LOBBY' | 'PLAYING';
 export type ControlMode = 'mouse' | 'keyboard';
 export type TransmissionMode = 'auto' | 'manual';
 export type RoomMode = 'FREE_ROAM' | 'RACE';
-export type RoomStatus = 'FREE_ROAM' | 'WAITING' | 'RACING';
+export type RoomStatus = 'FREE_ROAM' | 'WAITING' | 'RACING' | 'FINISHED';
 export type LobbyRoomStatus = 'WAITING' | 'RACING';
 export type CameraMode = 0 | 1 | 2;
 export type RoomAction = 'join' | 'create';
 export type ToastType = 'join' | 'leave' | 'host';
+export type RaceEndReason = 'timeout' | 'all_finished';
 export type MapId = 'mountain' | 'circuit' | 'drag';
 
 export interface MapDefinition {
@@ -166,6 +167,7 @@ export interface LeaderboardEntry {
   progress: number;
   finished: boolean;
   finishTimeMs?: number | null;
+  statusText?: string | null;
   rank: number;
 }
 
@@ -174,6 +176,33 @@ export interface SpectateTarget {
   name: string;
   color: string;
   speedKmh: number;
+}
+
+export interface RaceCountdownEndPayload {
+  roomId: string;
+  finisherId: string;
+  finisherName: string;
+  countdownSec: number;
+  endTimeMs: number;
+}
+
+export interface RaceEndedResultItem {
+  id: string;
+  name: string;
+  color: string;
+  isHost: boolean;
+  speedKmh: number;
+  progress: number;
+  finished: boolean;
+  finishTimeMs: number | null;
+  statusText: string | null;
+  rank: number;
+}
+
+export interface RaceEndedPayload {
+  roomId: string;
+  reason: RaceEndReason;
+  results: RaceEndedResultItem[];
 }
 
 export interface JoinRoomPayload {
