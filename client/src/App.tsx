@@ -229,12 +229,13 @@ export function App() {
     !garageOpen &&
     ((roomInfo?.mode === 'RACE' && leaderboard.length > 0) || leaderboard.length > 1);
   const isRaceMode = roomInfo?.mode === 'RACE';
-  // Ở chế độ đua: chỉ hiện SpectateBar khi chính mình đã về đích VÀ còn ít nhất 1 người chưa về
+  // Ở chế độ đua: hiện SpectateBar ngay khi CHÍNH MÌNH về đích (kể cả khi không còn ai để xem)
   const showSpectateBar =
     isPlayingActive &&
     !garageOpen &&
     !raceEnded &&
-    (!isRaceMode || (myRaceFinished && spectateTargets.length > 0));
+    (!isRaceMode || myRaceFinished);
+  const showWaitingResults = showSpectateBar && isRaceMode && spectateTargets.length === 0;
 
   return (
     <div className="rally-viewport-root">
@@ -332,6 +333,28 @@ export function App() {
         onCycleCamera={() => engineRef.current?.cycleCamera()}
         onSelectTarget={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
       />
+
+      {showWaitingResults && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'fixed',
+            left: '50%',
+            bottom: 96,
+            transform: 'translateX(-50%)',
+            zIndex: 60,
+            padding: '8px 18px',
+            borderRadius: 999,
+            background: 'rgba(0,0,0,0.65)',
+            color: '#fff',
+            fontSize: 14,
+            pointerEvents: 'none',
+          }}
+        >
+          Đang chờ tổng kết kết quả...
+        </div>
+      )}
 
       <GarageModal
         isOpen={garageOpen}

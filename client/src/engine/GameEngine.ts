@@ -131,6 +131,8 @@ export class GameEngine {
   private spectateCamOverride = false;
   private pendingFinishTimeMs: number | null = null;
   private lastFinishRequestMs = 0;
+  private finishAckPending = false;
+  private finishViewCenter: THREE.Vector3 | null = null;
   private finalRaceResults: LeaderboardEntry[] | null = null;
   private raceEndCountdownTimer: number | null = null;
   private raceEndDeadlinePerfMs: number | null = null;
@@ -368,7 +370,9 @@ export class GameEngine {
       },
       // CHÍNH MÌNH (socket.id) được server xác nhận về đích.
       onLocalPlayerFinished: ({ finishTimeMs }) => {
-        this.handleLocalFinished(finishTimeMs);
+        // Server đã xác nhận: dừng gửi lại. Hàm nội bộ idempotent nếu đã khóa từ trước.
+        this.finishAckPending = false;
+        this.onLocalPlayerFinished(finishTimeMs);
       },
       onRaceCountdownEnd: (payload) => {
         this.startRaceEndCountdown(payload.finisherId, payload.finisherName, payload.countdownSec);
@@ -543,6 +547,8 @@ export class GameEngine {
     this.raceLapState.checkpointRadius = 0;
     this.pendingFinishTimeMs = null;
     this.lastFinishRequestMs = 0;
+    this.finishAckPending = false;
+    this.finishViewCenter = null;
   }
 
   private stopRaceEndCountdown(): void {
@@ -697,6 +703,8 @@ export class GameEngine {
     lap.finishTimeMs = null;
     this.pendingFinishTimeMs = null;
     this.lastFinishRequestMs = 0;
+    this.finishAckPending = false;
+    this.finishViewCenter = null;
     lap.totalProgress = 0;
     lap.prevU = info.u;
     lap.startTimeMs = performance.now();
@@ -763,18 +771,20 @@ export class GameEngine {
     this.syncLeaderboardAndSpectate();
   }
 
-  /** Chỉ chạy khi server xác nhận CHÍNH MÌNH đã về đích. */
-  private handleLocalFinished(serverFinishTimeMs: number | null): void {
+  /**
+   * Chính mình về đích: khóa điều khiển + ẩn xe + bật Spectate NGAY (không chờ mạng).
+   * Idempotent: gọi lại khi server xác nhận sẽ không làm gì thêm.
+   */
+  private onLocalPlayerFinished(finishTimeMs: number | null): void {
     const lap = this.raceLapState;
     if (lap.finished || this.raceEnded) return;
     if (this.roomInfo?.mode !== 'RACE' || this.raceStatus !== 'RACING') return;
 
     lap.finished = true;
     lap.totalProgress = lap.targetProgress;
-    lap.finishTimeMs = serverFinishTimeMs ?? this.pendingFinishTimeMs;
-    this.pendingFinishTimeMs = null;
+    lap.finishTimeMs = finishTimeMs ?? this.pendingFinishTimeMs;
+    this.finishViewCenter = this.carCtrl.car.position.clone();
 
-    // Ẩn xe của bản thân và khóa điều khiển lái
     this.carCtrl.car.visible = false;
     this.inputManager.clearInputs();
     this.inputManager.releasePointerLock();
@@ -788,7 +798,7 @@ export class GameEngine {
     );
     this.callbacks.onRaceFinished?.();
 
-    // Bật Spectate POV những người chưa về đích
+    // Chọn tay đua chưa về đích đầu tiên; nếu không còn ai -> camera toàn cảnh vạch đích
     this.enterFinishedSpectatorMode();
     this.syncLeaderboardAndSpectate();
   }
@@ -820,13 +830,19 @@ export class GameEngine {
     }
   }
 
-  private updateOrbitCamera(dt: number, speed = 0.48): void {
+  private updateOrbitCamera(
+    dt: number,
+    speed = 0.48,
+    center?: THREE.Vector3 | null,
+    radius = 5.6,
+    height = 1.85
+  ): void {
     this.orbitAngle += dt * speed;
-    const carPos = this.carCtrl.car.position;
-    const camX = carPos.x + Math.sin(this.orbitAngle) * 5.6;
-    const camZ = carPos.z + Math.cos(this.orbitAngle) * 5.6;
+    const carPos = center || this.carCtrl.car.position;
+    const camX = carPos.x + Math.sin(this.orbitAngle) * radius;
+    const camZ = carPos.z + Math.cos(this.orbitAngle) * radius;
     const groundMinY = this.world.getSurfaceInfo(camX, camZ).y + 0.9;
-    const camY = Math.max(groundMinY, carPos.y + 1.85);
+    const camY = Math.max(groundMinY, carPos.y + height);
     this.orbitCamGoal.set(camX, camY, camZ);
     this.camera.position.lerp(this.orbitCamGoal, 1 - Math.exp(-dt * 8));
     this.orbitLookTarget.set(carPos.x, carPos.y + 0.85, carPos.z);
@@ -927,6 +943,17 @@ export class GameEngine {
     const rawDt = this.clock.getDelta();
     const dt = Math.min(rawDt, 0.05);
 
+    // Gửi lại 'finish_race' cho tới khi server xác nhận (phòng khi gói tin bị từ chối/mất)
+    if (this.finishAckPending) {
+      const nowPerf = performance.now();
+      if (this.raceEnded || !this.raceLapState.finished) {
+        this.finishAckPending = false;
+      } else if (nowPerf - this.lastFinishRequestMs >= FINISH_REQUEST_RETRY_MS) {
+        this.lastFinishRequestMs = nowPerf;
+        this.socketService.sendFinishRace({ finishTimeMs: this.pendingFinishTimeMs });
+      }
+    }
+
     // Chốt chặn: trong ván đua, chưa về đích thì không được ở chế độ khán giả
     if (this.spectateTargetId !== null && !this.isSpectateAllowed()) {
       this.clearSpectate();
@@ -967,7 +994,12 @@ export class GameEngine {
       this.sound.stopDrivingSounds();
     } else if (this.raceLapState.finished || this.raceEnded) {
       this.sound.stopDrivingSounds();
-      this.updateOrbitCamera(dt, 0.22);
+      if (this.raceLapState.finished && !this.raceEnded && this.finishViewCenter) {
+        // Không còn ai để xem: camera toàn cảnh quanh vạch đích
+        this.updateOrbitCamera(dt, 0.18, this.finishViewCenter, 16, 6);
+      } else {
+        this.updateOrbitCamera(dt, 0.22);
+      }
     } else {
       const hud = this.carCtrl.update(dt, this.inputManager);
       const inputs = this.inputManager.getInputs();
@@ -1026,18 +1058,15 @@ export class GameEngine {
           this.canCheckFinish() &&
           this.raceLapState.totalProgress >= this.raceLapState.targetProgress
         ) {
-          // Chỉ xét vạch đích cho xe của CHÍNH MÌNH. Chưa khóa gì ở đây:
-          // gửi 'finish_race' và chờ server xác nhận qua 'player_finished' (playerId === socket.id).
+          // Chỉ xét vạch đích cho xe của CHÍNH MÌNH: khóa/ẩn xe ngay, rồi báo server.
           const nowPerf = performance.now();
-          if (this.pendingFinishTimeMs === null) {
-            this.pendingFinishTimeMs = this.raceLapState.startTimeMs
-              ? Math.max(0, Math.round(nowPerf - this.raceLapState.startTimeMs))
-              : 0;
-          }
-          if (nowPerf - this.lastFinishRequestMs >= FINISH_REQUEST_RETRY_MS) {
-            this.lastFinishRequestMs = nowPerf;
-            this.socketService.sendFinishRace({ finishTimeMs: this.pendingFinishTimeMs });
-          }
+          this.pendingFinishTimeMs = this.raceLapState.startTimeMs
+            ? Math.max(0, Math.round(nowPerf - this.raceLapState.startTimeMs))
+            : 0;
+          this.lastFinishRequestMs = nowPerf;
+          this.finishAckPending = true;
+          this.socketService.sendFinishRace({ finishTimeMs: this.pendingFinishTimeMs });
+          this.onLocalPlayerFinished(this.pendingFinishTimeMs);
         }
       }
 

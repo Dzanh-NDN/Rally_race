@@ -419,12 +419,13 @@ export class SocketService {
     });
 
     s.on('player_finished', (data) => {
-      const playerId: string | undefined = data?.playerId;
-      if (!playerId) return;
-      const finishTimeMs: number | null =
-        typeof data.finishTimeMs === 'number' ? data.finishTimeMs : null;
+      const finishedId: string | undefined = data?.playerId || data?.id;
+      if (!finishedId) return;
+      const playerId = finishedId;
+      const rawTime = data.finishTimeMs ?? data.finishTime;
+      const finishTimeMs: number | null = typeof rawTime === 'number' ? rawTime : null;
       const myId = s.id ?? this.myPlayerId;
-      const isLocal = playerId === myId;
+      const isLocal = finishedId === myId;
 
       const p = this.roomPlayersData[playerId];
       const alreadyFinished = Boolean(p?.finished);

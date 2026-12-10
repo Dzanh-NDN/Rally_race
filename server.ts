@@ -641,9 +641,11 @@ async function startServer(): Promise<void> {
 
       // Broadcast cho TOÀN phòng (kể cả người gửi), kèm playerId = socket.id
       io.to(roomId).emit('player_finished', {
-        roomId,
+        id: socket.id,
         playerId: socket.id,
+        roomId,
         playerName: player.name,
+        finishTime: player.finishTimeMs,
         finishTimeMs: player.finishTimeMs,
         rank,
       });
