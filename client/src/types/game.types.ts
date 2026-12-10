@@ -149,6 +149,15 @@ export interface AdminState {
   speedMultiplier: number;
   noclip: boolean;
   lowGravity: boolean;
+  /** Bot tự động lái (Autopilot). */
+  autopilot: boolean;
+  /** Hệ số nhân góc đánh lái tối đa, 1.0 - 2.5. */
+  steerMultiplier: number;
+}
+
+export interface AdminVerifyResult {
+  success: boolean;
+  error?: string;
 }
 
 export interface ToastItem {

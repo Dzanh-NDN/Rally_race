@@ -51,6 +51,8 @@ const INITIAL_ADMIN: AdminState = {
   speedMultiplier: 1,
   noclip: false,
   lowGravity: false,
+  autopilot: false,
+  steerMultiplier: 1,
 };
 
 function mapPhaseToAppState(phase: ScreenPhase): AppState {
@@ -81,6 +83,7 @@ export function App() {
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [adminState, setAdminState] = useState<AdminState>(INITIAL_ADMIN);
+  const [adminPanelOpen, setAdminPanelOpen] = useState(false);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [leaderboardCollapsed, setLeaderboardCollapsed] = useState(false);
   const [spectateTargets, setSpectateTargets] = useState<SpectateTarget[]>([]);
@@ -131,7 +134,14 @@ export function App() {
       onSettingsOpenChange: (open) => setSettingsOpen(open),
       onSettingsValuesChange: (next) => setSettings(next),
       onAdminAuthChange: (unlocked) => {
-        setAdminState((prev) => ({ ...prev, isUnlocked: unlocked }));
+        // Xác thực thành công qua window.unlockAdmin(...) -> mở luôn Admin Panel
+        if (unlocked) {
+          setAdminState((prev) => ({ ...prev, isUnlocked: true }));
+          setAdminPanelOpen(true);
+        }
+      },
+      onAdminStateChange: (partial) => {
+        setAdminState((prev) => ({ ...prev, ...partial }));
       },
       onLeaderboardChange: (entries) => setLeaderboard(entries),
       onSpectateTargetsChange: (targets, activeId) => {
@@ -214,12 +224,35 @@ export function App() {
   };
 
   const handleUpdateAdmin = (partial: Partial<AdminState>) => {
-    setAdminState((prev) => {
-      const next = { ...prev, ...partial };
-      engineRef.current?.updateAdminState(next);
-      return next;
-    });
+    setAdminState((prev) => ({ ...prev, ...partial }));
+    engineRef.current?.updateAdminState(partial);
   };
+
+  // Ctrl + Shift + L (không phân biệt hoa thường): chỉ hoạt động khi đang ở trong game
+  // VÀ đã xác thực Admin trước đó qua window.unlockAdmin('<mật khẩu>'). Chưa xác thực -> phím tắt không làm gì.
+  useEffect(() => {
+    if (!adminState.isUnlocked) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || !e.shiftKey || e.altKey || e.metaKey) return;
+      if (e.code !== 'KeyL' && e.key.toLowerCase() !== 'l') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat || appState === 'MENU') return;
+      setAdminPanelOpen((open) => !open);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [appState, adminState.isUnlocked]);
+
+  useEffect(() => {
+    engineRef.current?.setAdminPanelOpen(adminPanelOpen);
+  }, [adminPanelOpen]);
+
+  useEffect(() => {
+    if (appState === 'MENU') {
+      setAdminPanelOpen(false);
+    }
+  }, [appState]);
 
   const isInGameOrLobby = appState !== 'MENU';
   const showHUD = appState === 'LOBBY' || appState === 'PLAYING';
@@ -312,7 +345,7 @@ export function App() {
       <Leaderboard
         visible={showLeaderboard}
         collapsed={leaderboardCollapsed}
-        shiftedByAdmin={adminState.isUnlocked}
+        shiftedByAdmin={adminState.isUnlocked && adminPanelOpen}
         mode={roomInfo?.mode || 'FREE_ROAM'}
         raceFinished={raceEnded}
         entries={leaderboard}
@@ -362,8 +395,11 @@ export function App() {
 
       <AdminModal
         adminState={adminState}
+        panelOpen={adminPanelOpen && isInGameOrLobby}
         onUpdateAdminState={handleUpdateAdmin}
         onTeleportFinish={() => engineRef.current?.teleportToFinish()}
+        onBoost={() => engineRef.current?.boostSpeed(80)}
+        onClosePanel={() => setAdminPanelOpen(false)}
       />
     </div>
   );

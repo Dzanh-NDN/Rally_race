@@ -4,7 +4,9 @@ import {
   CameraMode,
   CarTuningConfig,
   ControlMode,
+  AdminVerifyResult,
   GameSettings,
+  KeyAction,
   KeyBindings,
   LeaderboardEntry,
   MapId,
@@ -20,7 +22,8 @@ import {
 } from '../types/game.types';
 import { loadGarageConfig, saveGarageConfig } from '../services/storageService';
 import { SocketService } from '../services/socketService';
-import { CarController, createCar } from './CarPhysics';
+import { CarController, CarInputProvider, createCar } from './CarPhysics';
+import { Autopilot } from './Autopilot';
 import { CAM_NAMES, InputManager } from './InputManager';
 import { SoundSynth } from './SoundSynth';
 import { createWorld, WorldInstance } from './WorldBuilder';
@@ -48,6 +51,7 @@ export interface GameEngineCallbacks {
   onSettingsOpenChange?: (open: boolean) => void;
   onSettingsValuesChange?: (settings: GameSettings) => void;
   onAdminAuthChange?: (unlocked: boolean, error?: string) => void;
+  onAdminStateChange?: (partial: Partial<AdminState>) => void;
   onLeaderboardChange?: (entries: LeaderboardEntry[]) => void;
   onSpectateTargetsChange?: (targets: SpectateTarget[], activeId: string | null) => void;
   onToggleLeaderboard?: () => void;
@@ -84,6 +88,23 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+const AUTOPILOT_CANCEL_ACTIONS: KeyAction[] = [
+  'throttle',
+  'brake',
+  'steerLeft',
+  'steerRight',
+  'handbrake',
+];
+
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
+  if (el.tagName !== 'INPUT') return false;
+  const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+  return !['checkbox', 'radio', 'range', 'button', 'submit', 'reset'].includes(type);
+}
+
 export class GameEngine {
   private container: HTMLElement;
   private callbacks: GameEngineCallbacks;
@@ -100,6 +121,10 @@ export class GameEngine {
   private sound: SoundSynth;
   private inputManager: InputManager;
   private socketService: SocketService;
+  private autopilot = new Autopilot();
+  private autopilotInputs = { throttle: 0, brakeInput: 0, handbrake: false, steer: 0 };
+  private autopilotProvider: CarInputProvider;
+  private adminDialogOpen = false;
   private clock: THREE.Clock;
 
   private phase: ScreenPhase = 'menu';
@@ -268,6 +293,14 @@ export class GameEngine {
         this.callbacks.onToggleLeaderboard?.();
       },
     });
+
+    this.autopilotProvider = {
+      getInputs: () => this.autopilotInputs,
+      getTransmissionMode: () => 'auto' as const,
+      getSteerOffset: () => this.autopilotInputs.steer * 100,
+      updateSteer: () => {},
+      getNormalizedSteer: () => this.autopilotInputs.steer,
+    };
 
     this.socketService = new SocketService(this.scene, this.world, {
       onRoomJoined: ({ roomId, mode, mapId, status, hostId, myId, playerName, players }) => {
@@ -446,6 +479,7 @@ export class GameEngine {
     window.addEventListener('pointerdown', this.unlockAudioOnce, { once: true });
     window.addEventListener('keydown', this.unlockAudioOnce, { once: true });
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleManualOverrideKey, true);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
 
@@ -463,6 +497,66 @@ export class GameEngine {
   private unlockAudioOnce = (): void => {
     this.sound.unlock();
   };
+
+  /* ===================== AUTOPILOT ===================== */
+
+  private isAutopilotOn(): boolean {
+    const admin = typeof window !== 'undefined' ? window.adminState : undefined;
+    return Boolean(admin?.isUnlocked && admin.autopilot);
+  }
+
+  /** Tắt Autopilot và trả quyền điều khiển cho người chơi. */
+  private disableAutopilot(announce: boolean): void {
+    if (typeof window === 'undefined' || !window.adminState?.autopilot) return;
+    window.adminState.autopilot = false;
+    this.autopilot.reset();
+    this.inputManager.resetSteer();
+    this.callbacks.onAdminStateChange?.({ autopilot: false });
+    if (announce) {
+      this.callbacks.onToast?.('🕹️ Bot tự lái đã tắt — bạn đang điều khiển', 'host');
+    }
+  }
+
+  /** Người chơi bấm phím lái thủ công (Ga / Phanh / Rẽ / Phanh tay) -> tắt Autopilot ngay. */
+  private handleManualOverrideKey = (e: KeyboardEvent): void => {
+    if (!this.isAutopilotOn() || e.repeat) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isTextEntryTarget(e.target)) return;
+    const bindings = this.inputManager.getKeyBindings();
+    const pressed = [e.code, e.key].map((k) => String(k || '').toLowerCase());
+    const hit = AUTOPILOT_CANCEL_ACTIONS.some((action) =>
+      pressed.includes(String(bindings[action] || '').toLowerCase())
+    );
+    if (hit) this.disableAutopilot(true);
+  };
+
+  /** Chọn nguồn điều khiển cho khung hình này: InputManager (người chơi) hoặc Autopilot. */
+  private resolveDriver(dt: number): CarInputProvider {
+    if (!this.isAutopilotOn()) return this.inputManager;
+
+    const manual = this.inputManager.getInputs();
+    if (manual.throttle > 0 || manual.brakeInput > 0 || manual.handbrake) {
+      this.disableAutopilot(true);
+      return this.inputManager;
+    }
+
+    const steerMult = THREE.MathUtils.clamp(
+      Number(window.adminState?.steerMultiplier) || 1,
+      1,
+      2.5
+    );
+    const out = this.autopilot.update(dt, this.world, this.carCtrl.getMotion(), steerMult);
+    this.autopilotInputs.throttle = out.throttle;
+    this.autopilotInputs.brakeInput = out.brakeInput;
+    this.autopilotInputs.handbrake = out.handbrake;
+    this.autopilotInputs.steer = out.steer;
+
+    if (out.stuck) {
+      this.resetCarOnTrack();
+      this.autopilot.reset();
+    }
+    return this.autopilotProvider;
+  }
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
@@ -1009,8 +1103,9 @@ export class GameEngine {
         this.updateOrbitCamera(dt, 0.22);
       }
     } else {
-      const hud = this.carCtrl.update(dt, this.inputManager);
-      const inputs = this.inputManager.getInputs();
+      const driver = this.resolveDriver(dt);
+      const hud = this.carCtrl.update(dt, driver);
+      const inputs = driver.getInputs();
 
       this.inputManager.updateCamera(false, dt, this.carCtrl.state);
       this.sun.position.set(
@@ -1401,13 +1496,57 @@ export class GameEngine {
     this.syncLeaderboardAndSpectate();
   }
 
-  public authenticateAdmin(password: string): void {
-    this.socketService.authenticateAdmin(password);
+  /** Xác thực Admin qua server (`verify_admin`). */
+  public verifyAdmin(password: string): Promise<AdminVerifyResult> {
+    return this.socketService.verifyAdmin(password);
+  }
+
+  /** Hộp thoại nhập mật khẩu: nhả chuột + xóa phím đang giữ để không lái nhầm khi gõ. */
+  public setAdminDialogOpen(open: boolean): void {
+    if (this.adminDialogOpen === open) return;
+    this.adminDialogOpen = open;
+    if (open) {
+      this.inputManager.clearInputs();
+      this.inputManager.releasePointerLock();
+    } else {
+      this.clock.getDelta();
+    }
+  }
+
+  /** Mở Admin Panel: nhả khóa chuột để người dùng bấm được vào bảng điều khiển. */
+  public setAdminPanelOpen(open: boolean): void {
+    if (open) this.inputManager.releasePointerLock();
   }
 
   public updateAdminState(partial: Partial<AdminState>): void {
     if (typeof window === 'undefined' || !window.adminState) return;
-    Object.assign(window.adminState, partial);
+    const admin = window.adminState;
+    const next: Partial<AdminState> = { ...partial };
+    if (next.steerMultiplier !== undefined) {
+      next.steerMultiplier = THREE.MathUtils.clamp(Number(next.steerMultiplier) || 1, 1, 2.5);
+    }
+    const autopilotChanged = next.autopilot !== undefined && next.autopilot !== admin.autopilot;
+    Object.assign(admin, next);
+    if (autopilotChanged) {
+      this.autopilot.reset();
+      this.inputManager.resetSteer();
+    }
+  }
+
+  /** Boost tức thì: cộng thêm `kmh` km/h vào vận tốc hiện tại (chỉ khi đang lái được xe). */
+  public boostSpeed(kmh = 80): void {
+    if (typeof window === 'undefined' || !window.adminState?.isUnlocked) return;
+    if (
+      this.phase !== 'racing' ||
+      this.spectateTargetId ||
+      this.raceLapState.finished ||
+      this.raceEnded ||
+      this.garageOpen ||
+      this.settingsOpen
+    ) {
+      return;
+    }
+    this.carCtrl.boostSpeed(kmh);
   }
 
   public teleportToFinish(): void {
@@ -1476,6 +1615,7 @@ export class GameEngine {
     window.removeEventListener('pointerdown', this.unlockAudioOnce);
     window.removeEventListener('keydown', this.unlockAudioOnce);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleManualOverrideKey, true);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.inputManager.dispose();

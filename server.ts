@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -14,7 +15,9 @@ const MAX_PLAYERS_PER_ROOM = 5;
 type MapId = 'mountain' | 'circuit' | 'drag';
 const VALID_MAP_IDS = new Set<MapId>(['mountain', 'circuit', 'drag']);
 const DEFAULT_MAP_ID: MapId = 'mountain';
-const ADMIN_SECRET = process.env.ADMIN_SECRET || 'rally_admin_2026';
+const ADMIN_KEY = process.env.ADMIN_KEY || 'rallyadmin2026';
+const ADMIN_MAX_FAILED_ATTEMPTS = 5;
+const ADMIN_LOCK_MS = 30_000;
 const RACE_FINISH_COUNTDOWN_SEC = 20;
 // Chống nhận diện cán đích nhầm lúc xuất phát
 const MIN_FINISH_ELAPSED_MS = 3000;
@@ -79,6 +82,13 @@ interface RaceEndedResultItem {
   finishTimeMs: number | null;
   statusText: string | null;
   rank: number;
+}
+
+function isAdminKeyValid(candidate: string): boolean {
+  // So sánh băng hash + timingSafeEqual để tránh lộ độ dài / timing attack
+  const a = crypto.createHash('sha256').update(candidate).digest();
+  const b = crypto.createHash('sha256').update(ADMIN_KEY).digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 function sanitizeName(rawName: unknown): string {
@@ -355,24 +365,57 @@ async function startServer(): Promise<void> {
 
   io.on('connection', (socket) => {
     socket.data.isAdmin = false;
+    let adminFailedAttempts = 0;
+    let adminLockedUntilMs = 0;
     socket.emit('rooms_list', getRoomsList());
 
     socket.on('get_rooms', () => {
       socket.emit('rooms_list', getRoomsList());
     });
 
-    socket.on('admin:auth', (payload: unknown) => {
-      const secretKey =
-        typeof payload === 'object' && payload !== null
-          ? (payload as { secretKey?: unknown }).secretKey
-          : payload;
-      if (typeof secretKey === 'string' && secretKey.length > 0 && secretKey === ADMIN_SECRET) {
-        socket.data.isAdmin = true;
-        socket.emit('admin:authSuccess', { ok: true });
-      } else {
-        socket.emit('admin:authError', { message: 'Sai mật khẩu Admin.' });
+    // Xác thực Admin: client gửi { password }, server trả { success } qua ack callback
+    socket.on(
+      'verify_admin',
+      (
+        payload: unknown,
+        ack?: (result: { success: boolean; error?: string }) => void
+      ) => {
+        const reply = (result: { success: boolean; error?: string }): void => {
+          if (typeof ack === 'function') ack(result);
+          else socket.emit('verify_admin_result', result);
+        };
+
+        const nowMs = Date.now();
+        if (nowMs < adminLockedUntilMs) {
+          reply({ success: false, error: 'Nhập sai quá nhiều lần. Vui lòng thử lại sau ít phút.' });
+          return;
+        }
+
+        const password =
+          typeof payload === 'object' && payload !== null
+            ? (payload as { password?: unknown }).password
+            : undefined;
+
+        if (
+          typeof password === 'string' &&
+          password.length > 0 &&
+          password.length <= 128 &&
+          isAdminKeyValid(password)
+        ) {
+          adminFailedAttempts = 0;
+          socket.data.isAdmin = true;
+          reply({ success: true });
+          return;
+        }
+
+        adminFailedAttempts += 1;
+        if (adminFailedAttempts >= ADMIN_MAX_FAILED_ATTEMPTS) {
+          adminFailedAttempts = 0;
+          adminLockedUntilMs = nowMs + ADMIN_LOCK_MS;
+        }
+        reply({ success: false });
       }
-    });
+    );
 
     socket.on('join_room', (payload: Record<string, unknown> = {}) => {
       leaveCurrentRoom(socket, io);

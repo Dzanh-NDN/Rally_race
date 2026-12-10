@@ -77,6 +77,16 @@ export interface CarNetworkState {
   carConfig: CarTuningConfig;
 }
 
+export interface CarMotion {
+  x: number;
+  z: number;
+  yaw: number;
+  /** Vận tốc dọc theo hướng xe (m/s), âm khi đang lùi. */
+  vFwd: number;
+  /** Tốc độ tuyệt đối (m/s). */
+  speed: number;
+}
+
 export interface CarController {
   car: THREE.Group;
   state: CarState;
@@ -88,6 +98,10 @@ export interface CarController {
   shiftUp: () => void;
   shiftDown: () => void;
   getNetworkState: () => CarNetworkState;
+  /** Trạng thái chuyển động hiện tại (dùng cho Autopilot). */
+  getMotion: () => CarMotion;
+  /** Cộng thêm `kmh` km/h vào vận tốc theo hướng xe (admin test nhanh). */
+  boostSpeed: (kmh?: number) => void;
   update: (dt: number, controls: CarInputProvider) => CarUpdateResult;
   dispose: () => void;
 }
@@ -829,6 +843,10 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     const speedMult = admin ? THREE.MathUtils.clamp(Number(admin.speedMultiplier) || 1, 1, 5) : 1;
     const noclip = Boolean(admin?.noclip);
     const lowGrav = Boolean(admin?.lowGravity);
+    // Super Steering: hệ số nhân góc đánh lái tối đa (1.0x - 2.5x)
+    const steerMult = admin
+      ? THREE.MathUtils.clamp(Number(admin.steerMultiplier) || 1, 1, 2.5)
+      : 1;
 
     const centerSurf = activeWorld.getSurfaceInfo(car.position.x, car.position.z);
     const { throttle, brakeInput, handbrake } = controls.getInputs();
@@ -868,7 +886,7 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
 
     controls.updateSteer(dt, vx, vz, isDrifting);
     const steerNorm = controls.getNormalizedSteer();
-    const maxSteerAngle = 0.56 / (1 + Math.abs(vFwd0) * 0.036);
+    const maxSteerAngle = (0.56 * steerMult) / (1 + Math.abs(vFwd0) * 0.036);
     const steerAngle = steerNorm * maxSteerAngle;
     const speedTurnScale = THREE.MathUtils.clamp(Math.hypot(vx, vz) / 3.2, 0, 1);
     const dirSign = vFwd0 >= -0.15 ? 1 : -1;
@@ -1044,6 +1062,8 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     }
     if (handbrake) latGrip = 1.65 * Math.min(1.0, tuning.tireGrip);
     if (isTooSteep) latGrip *= 1 - steepSlip * 0.78;
+    // Bù lực bám ngang theo hệ số góc lái để xe bẻ gắt không bị văng đuôi (giữ nguyên khi phanh tay drift)
+    if (steerMult > 1 && !handbrake) latGrip *= 1 + (steerMult - 1) * 1.2;
     if (wasAirborne) latGrip = 0.25;
     vLat *= Math.exp(-latGrip * dt);
 
@@ -1208,6 +1228,42 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     };
   }
 
+  function getMotion(): CarMotion {
+    const yaw = car.rotation.y;
+    return {
+      x: car.position.x,
+      z: car.position.z,
+      yaw,
+      vFwd: vx * Math.sin(yaw) + vz * Math.cos(yaw),
+      speed: Math.hypot(vx, vz),
+    };
+  }
+
+  function boostSpeed(kmh = 80): void {
+    const dv = Math.max(0, Number(kmh) || 0) / 3.6;
+    if (dv <= 0) return;
+    const yaw = car.rotation.y;
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    vx += fx * dv;
+    vz += fz * dv;
+    const vF = vx * fx + vz * fz;
+    prevVFwd = vF;
+
+    // Chọn số phù hợp với tốc độ mới để xe không bị hãm lại ngay vì vượt tốc độ tối đa của số hiện tại
+    const adminNow = typeof window !== 'undefined' && window.adminState?.isUnlocked ? window.adminState : null;
+    const speedMult = adminNow ? THREE.MathUtils.clamp(Number(adminNow.speedMultiplier) || 1, 1, 5) : 1;
+    let needed = 6;
+    for (let g = 1; g <= 6; g += 1) {
+      if (vF <= GEARS[g].maxSpeed * tuning.gearRatio * speedMult * 0.92) {
+        needed = g;
+        break;
+      }
+    }
+    gear = gear >= 1 ? Math.max(gear, needed) : needed;
+    shiftCooldown = 0.3;
+  }
+
   function dispose(): void {
     scene.remove(car, dustMesh, skidMesh);
     dustGeo.dispose();
@@ -1252,6 +1308,8 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
       speed: Math.hypot(vx, vz),
       carConfig: { ...tuning },
     }),
+    getMotion,
+    boostSpeed,
     update,
     dispose,
   };

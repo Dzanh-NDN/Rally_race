@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { io, Socket } from 'socket.io-client';
 import {
+  AdminVerifyResult,
   CarTuningConfig,
   LobbyRoomSummary,
   MapId,
@@ -172,18 +173,27 @@ export class SocketService {
     activeSocketService = this;
 
     if (typeof window !== 'undefined') {
-      window.adminState = window.adminState || {
+      window.adminState = {
         isUnlocked: false,
         speedMultiplier: 1,
         noclip: false,
         lowGravity: false,
+        autopilot: false,
+        steerMultiplier: 1,
+        ...window.adminState,
       };
       window.unlockAdmin = (password: string) => {
         const secretKey = typeof password === 'string' ? password : String(password ?? '');
         if (!secretKey) {
           return false;
         }
-        this.authenticateAdmin(secretKey);
+        void this.verifyAdmin(secretKey).then((result) => {
+          console.info(
+            result.success
+              ? 'Admin: đã xác thực. Bấm Ctrl + Shift + L để mở/đóng panel.'
+              : `Admin: ${result.error || 'Sai mật khẩu Admin.'}`
+          );
+        });
         return 'Đang gửi yêu cầu xác thực Admin lên server...';
       };
     }
@@ -551,20 +561,6 @@ export class SocketService {
       this.callbacks.onRaceEnded?.(payload);
     });
 
-    s.on('admin:authSuccess', () => {
-      if (typeof window !== 'undefined' && window.adminState) {
-        window.adminState.isUnlocked = true;
-      }
-      this.callbacks.onAdminAuthChange?.(true);
-    });
-
-    s.on('admin:authError', (payload) => {
-      if (typeof window !== 'undefined' && window.adminState) {
-        window.adminState.isUnlocked = false;
-      }
-      this.callbacks.onAdminAuthChange?.(false, payload?.message || 'Sai mật khẩu Admin.');
-    });
-
     s.on('disconnect', () => {
       this.isJoining = false;
       this.currentRoomId = null;
@@ -605,17 +601,60 @@ export class SocketService {
     }
   }
 
-  public authenticateAdmin(secretKey: string): void {
-    const s = this.ensureSocket();
-    const sendAuth = () => {
-      s.emit('admin:auth', { secretKey });
-    };
-    if (s.connected) {
-      sendAuth();
-    } else {
-      s.once('connect', sendAuth);
-      s.connect();
-    }
+  /** Gửi `verify_admin` lên server và chờ kết quả { success } qua ack. */
+  public verifyAdmin(password: string): Promise<AdminVerifyResult> {
+    return new Promise<AdminVerifyResult>((resolve) => {
+      const s = this.ensureSocket();
+      let settled = false;
+      let timer = 0;
+
+      const finish = (result: AdminVerifyResult): void => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        s.off('connect', send);
+        s.off('connect_error', onConnectError);
+        if (result.success) {
+          if (typeof window !== 'undefined' && window.adminState) {
+            window.adminState.isUnlocked = true;
+          }
+          this.callbacks.onAdminAuthChange?.(true);
+        } else {
+          this.callbacks.onAdminAuthChange?.(false, result.error);
+        }
+        resolve(result);
+      };
+
+      function send(): void {
+        s.emit(
+          'verify_admin',
+          { password },
+          (res: { success?: boolean; error?: string } | undefined) => {
+            finish(
+              res && res.success === true
+                ? { success: true }
+                : { success: false, error: res?.error || 'Sai mật khẩu Admin.' }
+            );
+          }
+        );
+      }
+
+      function onConnectError(): void {
+        finish({ success: false, error: 'Không kết nối được tới máy chủ.' });
+      }
+
+      timer = window.setTimeout(() => {
+        finish({ success: false, error: 'Máy chủ không phản hồi. Vui lòng thử lại.' });
+      }, 8000);
+
+      if (s.connected) {
+        send();
+      } else {
+        s.once('connect', send);
+        s.once('connect_error', onConnectError);
+        s.connect();
+      }
+    });
   }
 
   public connectAndJoin({
