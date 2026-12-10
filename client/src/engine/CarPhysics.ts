@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CarTuningConfig } from '../types/game.types';
 import { DEFAULT_TUNING, normalizeCarTuningConfig } from '../services/storageService';
-import { SpawnTransform, WorldInstance } from './WorldBuilder';
+import { SpawnTransform, WorldInstance, getCarLightingProfile } from './WorldBuilder';
 
 const GRAVITY_SLOPE = 14.5;
 const MAX_CLIMB_DEG = 35;
@@ -66,7 +66,16 @@ export interface CarMeshParts {
   steeringWheel: THREE.Group;
   paintMat: THREE.MeshLambertMaterial;
   secondaryMat: THREE.MeshLambertMaterial;
+  headLightMat: THREE.MeshStandardMaterial;
   tailLightMat: THREE.MeshStandardMaterial;
+  isLocalCar: boolean;
+  headSpotLight: THREE.SpotLight;
+  headSpotTarget: THREE.Object3D;
+  headFillLight: THREE.PointLight;
+  brakePointLight: THREE.PointLight;
+  headlightBeamsGroup: THREE.Group;
+  headlightBeamL: THREE.Mesh;
+  headlightBeamR: THREE.Mesh;
   rearWingGroup: THREE.Group;
   wingBladeGroup: THREE.Group;
   wingEndPlateL: THREE.Mesh;
@@ -188,6 +197,26 @@ function partMesh(
 }
 
 const EXHAUST_AXIS_Z = new THREE.Vector3(0, 0, 1);
+
+function createHeadlightBeamTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Ở CylinderGeometry, y=0 (v=1) nằm tại đầu đèn pha, y=height (v=0) mờ dần về 0 ở cuối chùm tia 9m
+    const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    grad.addColorStop(0.0, '#ffffff');
+    grad.addColorStop(0.25, '#cccccc');
+    grad.addColorStop(0.7, '#555555');
+    grad.addColorStop(1.0, '#000000');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
 
 export function triggerCarBackfire(meshParts: CarMeshParts, strength = 1.0): void {
   meshParts.backfireDuration = 0.22;
@@ -327,7 +356,17 @@ export function applyCarMorph(
 
   // Đèn pha sương mù Rally (hiện thêm khi chọn cản Rally Guard)
   meshParts.fogLightGroup.visible = Boolean(cfg.fogLights) || cfg.frontBumper === 'rally_guard';
-  meshParts.fogSpotLight.visible = Boolean(cfg.fogLights);
+  meshParts.fogSpotLight.visible = meshParts.isLocalCar && Boolean(cfg.fogLights);
+
+  // Định vị đèn pha trước, target chiếu xa (25-30m) & 2 chùm tia volumetric theo kích thước thân/mũi xe
+  const frontBumperZ = 0.82 + 1.24 * hoodScaleZ;
+  const headlightZ = 0.82 + 1.18 * hoodScaleZ;
+  const headlightX = 0.64 * widthScale;
+  meshParts.headSpotLight.position.set(0, 0.92, frontBumperZ + 0.04);
+  meshParts.headSpotTarget.position.set(0, -0.8, frontBumperZ + 28);
+  meshParts.headFillLight.position.set(0, 0.84, frontBumperZ + 0.85);
+  meshParts.headlightBeamL.position.set(-headlightX, 0.76, headlightZ);
+  meshParts.headlightBeamR.position.set(headlightX, 0.76, headlightZ);
 
   // Định vị 4 bánh xe khớp với mũi xe, đuôi xe, độ rộng, kích thước bánh và camber (luôn chạm y = 0)
   const frontAxleZ = 0.82 + 0.48 * hoodScaleZ;
@@ -352,6 +391,7 @@ export function applyCarMorph(
 
   // Định vị 4 kiểu ống xả (không bị méo khi kéo dài đuôi/rộng thân) & đồng bộ tọa độ tia lửa
   const rearBumperZ = -0.82 - 1.24 * rearScaleZ;
+  meshParts.brakePointLight.position.set(0, 0.74, rearBumperZ - 0.35);
   meshParts.exhaustStockGroup.visible = cfg.exhaustType === 'stock';
   meshParts.exhaustDualTitanGroup.visible = cfg.exhaustType === 'dual_titanium';
   meshParts.exhaustJdmBlastGroup.visible = cfg.exhaustType === 'jdm_blast';
@@ -416,9 +456,15 @@ export function applyCarMorph(
   );
 }
 
+export interface BuildCarMeshOptions {
+  isLocalCar?: boolean;
+}
+
 export function buildCarMesh(
-  configOrColor: Partial<CarTuningConfig> | THREE.ColorRepresentation = DEFAULT_TUNING
+  configOrColor: Partial<CarTuningConfig> | THREE.ColorRepresentation = DEFAULT_TUNING,
+  options: BuildCarMeshOptions = {}
 ): CarMeshParts {
+  const isLocalCar = Boolean(options.isLocalCar);
   const initialConfig: CarTuningConfig =
     typeof configOrColor === 'object' && configOrColor !== null && !(configOrColor instanceof THREE.Color)
       ? normalizeCarTuningConfig(configOrColor)
@@ -476,16 +522,16 @@ export function buildCarMesh(
     side: THREE.DoubleSide,
   });
   const headLightMat = new THREE.MeshStandardMaterial({
-    color: 0xfff8dc,
-    emissive: 0xffe082,
-    emissiveIntensity: 0.55,
-    roughness: 0.2,
+    color: 0xffffff,
+    emissive: 0xfff5cc,
+    emissiveIntensity: 1.25,
+    roughness: 0.14,
   });
   const tailLightMat = new THREE.MeshStandardMaterial({
-    color: 0x8e0000,
-    emissive: 0xff1744,
-    emissiveIntensity: 0.18,
-    roughness: 0.22,
+    color: 0xaa0000,
+    emissive: 0xaa0000,
+    emissiveIntensity: 0.55,
+    roughness: 0.2,
   });
 
   // 1. Phần giữa thân xe & khoang cabin (Mid Section)
@@ -789,13 +835,72 @@ export function buildCarMesh(
   });
   frontGroup.add(frontBumperRallyGroup);
 
-  const headGeo = new THREE.BoxGeometry(0.36, 0.13, 0.08);
+  // 2 cụm đèn pha trước (vỏ tối + chóa đèn phát sáng vàng ấm/trắng)
+  const headHousingGeo = new THREE.BoxGeometry(0.4, 0.16, 0.08);
+  const headGeo = new THREE.BoxGeometry(0.35, 0.115, 0.06);
   [-0.64, 0.64].forEach((hx) => {
-    const hl = partMesh(headGeo, headLightMat, hx, 0.76, 1.16);
-    hl.rotation.y = hx < 0 ? -0.18 : 0.18;
+    const yawAng = hx < 0 ? -0.18 : 0.18;
+    const housing = partMesh(headHousingGeo, trimMat, hx, 0.76, 1.15, false);
+    housing.rotation.y = yawAng;
+    housing.rotation.x = -0.15;
+    const hl = partMesh(headGeo, headLightMat, hx, 0.76, 1.175, false);
+    hl.rotation.y = yawAng;
     hl.rotation.x = -0.15;
-    frontGroup.add(hl);
+    frontGroup.add(housing, hl);
   });
+
+  // Hiệu ứng 2 chùm tia sáng nhẹ phía trước đèn pha (Volumetric Light Cone giả lập, dài 9m)
+  const headlightBeamsGroup = new THREE.Group();
+  headlightBeamsGroup.visible = false;
+  const beamTex = createHeadlightBeamTexture();
+  const beamLength = 9.0;
+  const beamGeo = new THREE.CylinderGeometry(0.13, 1.38, beamLength, 14, 1, true);
+  beamGeo.rotateX(-Math.PI / 2);
+  beamGeo.translate(0, 0, beamLength * 0.5);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xfff6d6,
+    alphaMap: beamTex,
+    transparent: true,
+    opacity: 0.08,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.FrontSide,
+  });
+  const headlightBeamL = new THREE.Mesh(beamGeo, beamMat);
+  headlightBeamL.position.set(-0.64, 0.76, 2.0);
+  headlightBeamL.rotation.set(0.055, -0.025, 0);
+  headlightBeamL.castShadow = false;
+  const headlightBeamR = new THREE.Mesh(beamGeo, beamMat);
+  headlightBeamR.position.set(0.64, 0.76, 2.0);
+  headlightBeamR.rotation.set(0.055, 0.025, 0);
+  headlightBeamR.castShadow = false;
+  headlightBeamsGroup.add(headlightBeamL, headlightBeamR);
+  chassis.add(headlightBeamsGroup);
+
+  // Nguồn sáng chiếu xa từ đèn pha trước (chỉ bật cho localCar, tắt bóng đổ để giữ FPS mượt)
+  const headSpotLight = new THREE.SpotLight(0xfff6d6, 5.5, 68, Math.PI / 5, 0.45, 1.2);
+  headSpotLight.castShadow = false;
+  headSpotLight.position.set(0, 0.92, 2.1);
+  const headSpotTarget = new THREE.Object3D();
+  headSpotTarget.position.set(0, -0.8, 30);
+  headSpotLight.target = headSpotTarget;
+
+  const headFillLight = new THREE.PointLight(0xfff6d6, 0.8, 16, 1.2);
+  headFillLight.castShadow = false;
+  headFillLight.position.set(0, 0.84, 2.9);
+
+  // Nguồn sáng hắt đỏ phía sau khi nhấn phanh
+  const brakePointLight = new THREE.PointLight(0xff1111, 0.2, 7.0, 1.8);
+  brakePointLight.castShadow = false;
+  brakePointLight.position.set(0, 0.74, -2.35);
+
+  if (isLocalCar) {
+    chassis.add(headSpotLight, headSpotTarget, headFillLight, brakePointLight);
+  } else {
+    headSpotLight.visible = false;
+    headFillLight.visible = false;
+    brakePointLight.visible = false;
+  }
 
   // Dàn 4 đèn pha sương mù Rally trước + SpotLight
   const fogLightGroup = new THREE.Group();
@@ -815,11 +920,14 @@ export function buildCarMesh(
     fogLightGroup.add(partMesh(fogHousingGeo, trimMat, fx, 0.8, 1.22));
     fogLightGroup.add(partMesh(fogLensGeo, fogLensMat, fx, 0.8, 1.27, false));
   });
-  const fogSpotLight = new THREE.SpotLight(0xfff4d6, 3.2, 65, Math.PI / 4.8, 0.5, 1.1);
+  const fogSpotLight = new THREE.SpotLight(0xfff6d6, 5.2, 65, Math.PI / 4.8, 0.45, 1.2);
+  fogSpotLight.castShadow = false;
   fogSpotLight.position.set(0, 0.84, 1.3);
-  fogSpotLight.target.position.set(0, 0.05, 24);
+  fogSpotLight.target.position.set(0, -0.6, 26);
   fogSpotLight.visible = false;
-  fogLightGroup.add(fogSpotLight, fogSpotLight.target);
+  if (isLocalCar) {
+    fogLightGroup.add(fogSpotLight, fogSpotLight.target);
+  }
   frontGroup.add(fogLightGroup);
 
   chassis.add(frontGroup);
@@ -1200,7 +1308,16 @@ export function buildCarMesh(
     steeringWheel,
     paintMat,
     secondaryMat,
+    headLightMat,
     tailLightMat,
+    isLocalCar,
+    headSpotLight,
+    headSpotTarget,
+    headFillLight,
+    brakePointLight,
+    headlightBeamsGroup,
+    headlightBeamL,
+    headlightBeamR,
     rearWingGroup,
     wingBladeGroup,
     wingEndPlateL,
@@ -1260,12 +1377,37 @@ function getEngineTorqueFactor(curRpm: number, curGear: number, vFwd: number): n
   return THREE.MathUtils.lerp(0.98, 0.84, Math.max(0, (curRpm - 6600) / 1400));
 }
 
-export function createCar(scene: THREE.Scene, world: WorldInstance): CarController {
+export function createCar(
+  scene: THREE.Scene,
+  world: WorldInstance,
+  options: BuildCarMeshOptions = { isLocalCar: true }
+): CarController {
   let activeWorld = world;
   let tuning: CarTuningConfig = { ...DEFAULT_TUNING };
-  const meshParts = buildCarMesh(tuning);
-  const { car, chassis, wheels, steeringWheel, tailLightMat } = meshParts;
+  const meshParts = buildCarMesh(tuning, { isLocalCar: options.isLocalCar ?? true });
+  const { car, chassis, wheels, steeringWheel, tailLightMat, brakePointLight } = meshParts;
+  let isNightEnv = false;
 
+  function syncWorldLighting(): void {
+    const lighting = getCarLightingProfile(activeWorld);
+    isNightEnv = lighting.isNight;
+    meshParts.headLightMat.emissiveIntensity = lighting.headlightEmissive;
+    meshParts.headlightBeamsGroup.visible = lighting.isNight;
+    if (meshParts.isLocalCar) {
+      meshParts.headSpotLight.visible = true;
+      meshParts.headSpotLight.intensity = lighting.headSpotIntensity;
+      meshParts.headFillLight.visible = true;
+      meshParts.headFillLight.intensity = lighting.headFillIntensity;
+      meshParts.fogSpotLight.intensity = lighting.fogSpotIntensity;
+    } else {
+      meshParts.headSpotLight.visible = false;
+      meshParts.headFillLight.visible = false;
+      meshParts.brakePointLight.visible = false;
+      meshParts.fogSpotLight.visible = false;
+    }
+  }
+
+  syncWorldLighting();
   scene.add(car);
   const dummy = new THREE.Object3D();
 
@@ -1394,6 +1536,7 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
 
   function setWorld(nextWorld: WorldInstance): void {
     activeWorld = nextWorld;
+    syncWorldLighting();
     for (let i = 0; i < SKID_COUNT; i++) {
       dummy.scale.set(0, 0, 0);
       dummy.updateMatrix();
@@ -1585,8 +1728,17 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
 
     const prevGear = gear;
     const isBrakingLight = brakeInput > 0 || handbrake;
-    tailLightMat.emissiveIntensity = isBrakingLight ? 2.4 : 0.18;
-    tailLightMat.color.setHex(isBrakingLight ? 0xff2a00 : 0x8e0000);
+    if (isBrakingLight) {
+      tailLightMat.color.setHex(0xff1111);
+      tailLightMat.emissive.setHex(0xff1111);
+      tailLightMat.emissiveIntensity = isNightEnv ? 3.8 : 3.0;
+      brakePointLight.intensity = isNightEnv ? 2.4 : 0.9;
+    } else {
+      tailLightMat.color.setHex(0xaa0000);
+      tailLightMat.emissive.setHex(0xaa0000);
+      tailLightMat.emissiveIntensity = isNightEnv ? 0.85 : 0.45;
+      brakePointLight.intensity = isNightEnv ? 0.3 : 0;
+    }
 
     let yaw = car.rotation.y;
     let fx = Math.sin(yaw);
@@ -2027,9 +2179,13 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
         const m = child as THREE.Mesh;
         m.geometry?.dispose();
         if (Array.isArray(m.material)) {
-          m.material.forEach((mat) => mat.dispose());
-        } else {
-          m.material?.dispose();
+          m.material.forEach((mat) => {
+            (mat as THREE.MeshBasicMaterial).alphaMap?.dispose();
+            mat.dispose();
+          });
+        } else if (m.material) {
+          (m.material as THREE.MeshBasicMaterial).alphaMap?.dispose();
+          m.material.dispose();
         }
       }
     });

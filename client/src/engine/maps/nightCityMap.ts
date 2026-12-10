@@ -18,17 +18,17 @@ import {
 } from './mapTypes';
 
 const NIGHT_CITY_ATMOSPHERE: MapAtmosphereConfig = {
-  skyColor: 0x070b19,
+  skyColor: 0x060a16,
   fogConfig: {
-    color: 0x070b19,
-    density: 0.0042,
+    color: 0x060a16,
+    density: 0.0038,
   },
-  cameraFar: 560,
-  hemiSkyColor: 0x2a4570,
-  hemiGroundColor: 0x101726,
-  ambientIntensity: 0.52,
-  sunColor: 0x9bb8ff,
-  sunIntensity: 0.44,
+  cameraFar: 580,
+  hemiSkyColor: 0x263f6a,
+  hemiGroundColor: 0x0a101d,
+  ambientIntensity: 0.26,
+  sunColor: 0x8eb0ff,
+  sunIntensity: 0.22,
 };
 
 interface StreetSegment {
@@ -47,42 +47,46 @@ interface IntersectionTurn {
   /** Hướng rẽ hợp lệ (unit vector) */
   outX: number;
   outZ: number;
-  turnLabel: 'RIGHT >>>' | '<<< LEFT';
 }
 
-function createWindowFacadeTexture(accentHex: string, seed: number): THREE.CanvasTexture {
+function createWindowFacadeTexture(
+  palette: [string, string, string],
+  litChance: number,
+  seed: number
+): THREE.CanvasTexture {
   const rand = mulberry32(seed);
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 512;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#0e1422';
+    ctx.fillStyle = '#0b101d';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     const cols = 8;
-    const rows = 18;
+    const rows = 20;
     const padX = 8;
     const padY = 8;
     const cellW = (canvas.width - padX * 2) / cols;
     const cellH = (canvas.height - padY * 2) / rows;
 
     for (let r = 0; r < rows; r++) {
+      const floorLitBoost = r % 5 === 0 ? 0.14 : 0;
       for (let c = 0; c < cols; c++) {
         const roll = rand();
-        if (roll < 0.36) {
-          ctx.fillStyle = '#182135';
-        } else if (roll < 0.72) {
-          ctx.fillStyle = '#ffd166';
+        if (roll > litChance + floorLitBoost) {
+          ctx.fillStyle = rand() < 0.5 ? '#121a2b' : '#182338';
         } else {
-          ctx.fillStyle = accentHex;
+          const colorRoll = rand();
+          if (colorRoll < 0.42) {
+            ctx.fillStyle = palette[0];
+          } else if (colorRoll < 0.74) {
+            ctx.fillStyle = palette[1];
+          } else {
+            ctx.fillStyle = palette[2];
+          }
         }
-        ctx.fillRect(
-          padX + c * cellW + 4,
-          padY + r * cellH + 4,
-          cellW - 8,
-          cellH - 8
-        );
+        ctx.fillRect(padX + c * cellW + 4, padY + r * cellH + 4, cellW - 8, cellH - 7);
       }
     }
   }
@@ -90,6 +94,109 @@ function createWindowFacadeTexture(accentHex: string, seed: number): THREE.Canva
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createTurnArrowSignTexture(direction: 'left' | 'right'): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 768;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#070e1f';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Viền cảnh báo đỏ trên và dưới
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(0, 0, canvas.width, 20);
+    ctx.fillRect(0, canvas.height - 20, canvas.width, 20);
+
+    // Vẽ 3 mũi tên Chevron phản quang chỉ đúng hướng rẽ
+    const dirSign = direction === 'right' ? 1 : -1;
+    const chevronCenters = direction === 'right' ? [520, 595, 670] : [248, 173, 98];
+
+    chevronCenters.forEach((cx, idx) => {
+      const alpha = idx === 2 ? 1.0 : idx === 1 ? 0.85 : 0.65;
+      ctx.fillStyle = alpha > 0.9 ? '#fde047' : '#fbbf24';
+      ctx.beginPath();
+      ctx.moveTo(cx - dirSign * 34, 52);
+      ctx.lineTo(cx + dirSign * 8, 52);
+      ctx.lineTo(cx + dirSign * 44, 108);
+      ctx.lineTo(cx + dirSign * 8, 164);
+      ctx.lineTo(cx - dirSign * 34, 164);
+      ctx.lineTo(cx + dirSign * 2, 108);
+      ctx.closePath();
+      ctx.fill();
+    });
+
+    // Nhãn hướng rẽ rõ ràng ở nửa còn lại
+    const textCenterX = direction === 'right' ? 250 : 518;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fde047';
+    ctx.font = 'bold 64px "Chakra Petch", sans-serif';
+    ctx.fillText(direction === 'right' ? 'RẼ PHẢI' : 'RẼ TRÁI', textCenterX, 95);
+
+    ctx.fillStyle = '#f87171';
+    ctx.font = 'bold 28px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(
+      direction === 'right' ? 'TURN RIGHT · ROAD CLOSED' : 'TURN LEFT · ROAD CLOSED',
+      canvas.width / 2,
+      206
+    );
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createRoadArrowTexture(direction: 'left' | 'right'): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 256, 256);
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.9)';
+    const dir = direction === 'right' ? 1 : -1;
+    // Thân mũi tên từ dưới đi lên rồi bẻ vuông góc 90 độ sang hướng rẽ
+    ctx.fillRect(112, 118, 32, 114);
+    ctx.beginPath();
+    ctx.moveTo(112, 118);
+    ctx.lineTo(144, 118);
+    ctx.lineTo(144, 100);
+    ctx.lineTo(128 + dir * 56, 100);
+    ctx.lineTo(128 + dir * 56, 68);
+    ctx.lineTo(128 + dir * 102, 112);
+    ctx.lineTo(128 + dir * 56, 156);
+    ctx.lineTo(128 + dir * 56, 128);
+    ctx.lineTo(112, 128);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createLightPoolTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    grad.addColorStop(0, 'rgba(255, 224, 140, 0.62)');
+    grad.addColorStop(0.45, 'rgba(255, 198, 92, 0.24)');
+    grad.addColorStop(1, 'rgba(255, 180, 60, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -117,12 +224,14 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
   const rand = mulberry32(9901);
   const rr = (a: number, b: number) => a + (b - a) * rand();
 
-  const ROAD_HALF = 6.0; // Đại lộ 12m thẳng tắp
-  const SIDEWALK_EDGE = ROAD_HALF + 2.6;
+  // Mở rộng đường 1.5x (từ 12m lên 18m = 4 làn xe thoải mái drift)
+  const ROAD_HALF = 9.0;
+  const SIDEWALK_WIDTH = 3.0;
+  const SIDEWALK_EDGE = ROAD_HALF + SIDEWALK_WIDTH;
   const START_Z = 0;
   const FINISH_X = 20;
   const FINISH_Z = 880;
-  const END_BARRIER_Z = 934;
+  const END_BARRIER_Z = 936;
 
   // Tuyến phố thẳng vuông góc 90 độ không tự giao nhau
   const activeSegments: StreetSegment[] = [
@@ -130,60 +239,58 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
     { x1: 0, z1: 320, x2: 280, z2: 320 }, // +X
     { x1: 280, z1: 320, x2: 280, z2: 600 }, // +Z
     { x1: 280, z1: 600, x2: 20, z2: 600 }, // -X
-    { x1: 20, z1: 600, x2: 20, z2: 940 }, // +Z
+    { x1: 20, z1: 600, x2: 20, z2: 942 }, // +Z
   ];
 
   const intersections: IntersectionTurn[] = [
-    { cx: 0, cz: 320, inX: 0, inZ: 1, outX: 1, outZ: 0, turnLabel: 'RIGHT >>>' },
-    { cx: 280, cz: 320, inX: 1, inZ: 0, outX: 0, outZ: 1, turnLabel: '<<< LEFT' },
-    { cx: 280, cz: 600, inX: 0, inZ: 1, outX: -1, outZ: 0, turnLabel: '<<< LEFT' },
-    { cx: 20, cz: 600, inX: -1, inZ: 0, outX: 0, outZ: 1, turnLabel: 'RIGHT >>>' },
+    { cx: 0, cz: 320, inX: 0, inZ: 1, outX: 1, outZ: 0 }, // +Z -> +X (Rẽ trái)
+    { cx: 280, cz: 320, inX: 1, inZ: 0, outX: 0, outZ: 1 }, // +X -> +Z (Rẽ phải)
+    { cx: 280, cz: 600, inX: 0, inZ: 1, outX: -1, outZ: 0 }, // +Z -> -X (Rẽ phải)
+    { cx: 20, cz: 600, inX: -1, inZ: 0, outX: 0, outZ: 1 }, // -X -> +Z (Rẽ trái)
   ];
 
   // Các nhánh cụt tại ngã tư (để tạo ngã tư 4 chiều thật và dựng chốt chặn)
   const stubSegments: StreetSegment[] = [];
   for (const ix of intersections) {
-    // Nhánh đi thẳng bị chặn
     stubSegments.push({
       x1: ix.cx,
       z1: ix.cz,
-      x2: ix.cx + ix.inX * 48,
-      z2: ix.cz + ix.inZ * 48,
+      x2: ix.cx + ix.inX * 52,
+      z2: ix.cz + ix.inZ * 52,
     });
-    // Nhánh rẽ sai hướng bị chặn (-out)
     stubSegments.push({
       x1: ix.cx,
       z1: ix.cz,
-      x2: ix.cx - ix.outX * 48,
-      z2: ix.cz - ix.outZ * 48,
+      x2: ix.cx - ix.outX * 52,
+      z2: ix.cz - ix.outZ * 52,
     });
   }
 
-  // Waypoints trung tâm chạy dọc phố thẳng & bo góc 90 độ gọn gàng cho AI & tính tiến độ
-  const cornerFillet = 11;
+  // Waypoints trung tâm chạy dọc phố thẳng & bo góc 90 độ cho AI & tính tiến độ
+  const cornerFillet = 14.5;
   const pts: THREE.Vector3[] = [
     new THREE.Vector3(0, 0, -55),
     new THREE.Vector3(0, 0, 0),
     new THREE.Vector3(0, 0, 140),
     new THREE.Vector3(0, 0, 260),
     new THREE.Vector3(0, 0, 320 - cornerFillet),
-    new THREE.Vector3(3.5, 0, 320 - 3.5),
+    new THREE.Vector3(5.0, 0, 320 - 5.0),
     new THREE.Vector3(cornerFillet, 0, 320),
     new THREE.Vector3(140, 0, 320),
     new THREE.Vector3(280 - cornerFillet, 0, 320),
-    new THREE.Vector3(280 - 3.5, 0, 320 + 3.5),
+    new THREE.Vector3(280 - 5.0, 0, 320 + 5.0),
     new THREE.Vector3(280, 0, 320 + cornerFillet),
     new THREE.Vector3(280, 0, 460),
     new THREE.Vector3(280, 0, 600 - cornerFillet),
-    new THREE.Vector3(280 - 3.5, 0, 600 - 3.5),
+    new THREE.Vector3(280 - 5.0, 0, 600 - 5.0),
     new THREE.Vector3(280 - cornerFillet, 0, 600),
     new THREE.Vector3(150, 0, 600),
     new THREE.Vector3(20 + cornerFillet, 0, 600),
-    new THREE.Vector3(20 + 3.5, 0, 600 + 3.5),
+    new THREE.Vector3(20 + 5.0, 0, 600 + 5.0),
     new THREE.Vector3(20, 0, 600 + cornerFillet),
     new THREE.Vector3(20, 0, 740),
     new THREE.Vector3(20, 0, FINISH_Z),
-    new THREE.Vector3(20, 0, 938),
+    new THREE.Vector3(20, 0, 940),
   ];
 
   const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
@@ -268,7 +375,7 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
       };
     }
     return {
-      y: 0.14,
+      y: 0.16,
       rough: 0.25,
       surface: 'Vỉa hè thành phố',
       grip: 1.0,
@@ -291,13 +398,13 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
 
   function getGridSpawn(slotIndex = 0): SpawnTransform {
     const idx = THREE.MathUtils.clamp(Math.floor(slotIndex), 0, 4);
-    const distToStart = 4.0 + idx * 4.2;
+    const distToStart = 4.0 + idx * 4.4;
     const u = Math.max(0.001, startU - distToStart / curveLength);
     const cp = curve.getPointAt(u);
     const ct = curve.getTangentAt(u);
     const ht = new THREE.Vector3(ct.x, 0, ct.z).normalize();
     const right = new THREE.Vector3(-ht.z, 0, ht.x);
-    const lat = idx % 2 === 0 ? -2.2 : 2.2;
+    const lat = idx % 2 === 0 ? -3.0 : 3.0;
     const x = cp.x + right.x * lat;
     const z = cp.z + right.z * lat;
     return {
@@ -326,22 +433,55 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
     };
   }
 
-  // Nền thành phố ban đêm phẳng (vỉa hè & khu đô thị)
+  // Nền thành phố ban đêm tối màu (dùng MeshStandardMaterial để nhận ánh sáng đèn xe)
   {
-    const baseGeo = new THREE.PlaneGeometry(900, 1300);
+    const baseGeo = new THREE.PlaneGeometry(960, 1360, 12, 16);
     baseGeo.rotateX(-Math.PI / 2);
-    const baseMat = new THREE.MeshLambertMaterial({ color: 0x161c2a, flatShading: true });
+    const baseMat = new THREE.MeshStandardMaterial({
+      color: 0x101624,
+      roughness: 0.92,
+      metalness: 0.06,
+      flatShading: true,
+    });
     const baseGround = new THREE.Mesh(baseGeo, baseMat);
     baseGround.position.set(140, 0, 440);
     baseGround.receiveShadow = true;
     root.add(baseGround);
   }
 
-  // Dựng mặt đường nhựa thẳng tắp, vạch kẻ vàng & lề vỉa hè cho từng đoạn phố + nhánh cụt
-  const asphaltMat = new THREE.MeshLambertMaterial({ color: 0x1c2230, flatShading: true });
-  const dashMat = new THREE.MeshLambertMaterial({ color: 0xfbbf24, flatShading: true });
-  const edgeLineMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0, flatShading: true });
-  const curbMat = new THREE.MeshLambertMaterial({ color: 0x2c3548, flatShading: true });
+  // Mặt đường nhựa tối màu (MeshStandardMaterial để đèn pha chiếu sáng rõ nét), vạch liền đôi vàng & vạch đứt trắng 4 làn
+  const asphaltMat = new THREE.MeshStandardMaterial({
+    color: 0x222938,
+    roughness: 0.62,
+    metalness: 0.12,
+    flatShading: true,
+  });
+  const yellowCenterMat = new THREE.MeshStandardMaterial({
+    color: 0xfbbf24,
+    emissive: 0x92400e,
+    emissiveIntensity: 0.16,
+    roughness: 0.5,
+    flatShading: true,
+  });
+  const whiteLineMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    emissive: 0x334155,
+    emissiveIntensity: 0.12,
+    roughness: 0.46,
+    flatShading: true,
+  });
+  const sidewalkMat = new THREE.MeshStandardMaterial({
+    color: 0x262f42,
+    roughness: 0.84,
+    metalness: 0.08,
+    flatShading: true,
+  });
+  const curbLipMat = new THREE.MeshStandardMaterial({
+    color: 0x4b596e,
+    roughness: 0.68,
+    metalness: 0.12,
+    flatShading: true,
+  });
 
   const renderStreetSegment = (seg: StreetSegment, isStub = false) => {
     const dx = seg.x2 - seg.x1;
@@ -353,44 +493,70 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
 
     const roadW = isAlongX ? len + ROAD_HALF * 2 : ROAD_HALF * 2;
     const roadD = isAlongX ? ROAD_HALF * 2 : len + ROAD_HALF * 2;
-    const roadMesh = new THREE.Mesh(new THREE.BoxGeometry(roadW, 0.08, roadD), asphaltMat);
+    const roadMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(roadW, 0.08, roadD, isAlongX ? 12 : 2, 1, isAlongX ? 2 : 12),
+      asphaltMat
+    );
     roadMesh.position.set(cx, 0, cz);
     roadMesh.receiveShadow = true;
     root.add(roadMesh);
 
-    // Vạch kẻ biên trắng hai bên
-    const lineLen = Math.max(4, len - ROAD_HALF * 2);
+    const lineLen = Math.max(4, len - ROAD_HALF * 2 - 2.0);
+    const ux = dx / (len || 1);
+    const uz = dz / (len || 1);
+    const rx = -uz;
+    const rz = ux;
+
+    // 1. Vạch kẻ biên trắng hai bên mép đường
     if (isAlongX) {
-      [-ROAD_HALF + 0.25, ROAD_HALF - 0.25].forEach((zOff) => {
-        const l = new THREE.Mesh(new THREE.BoxGeometry(lineLen, 0.02, 0.2), edgeLineMat);
+      [-ROAD_HALF + 0.35, ROAD_HALF - 0.35].forEach((zOff) => {
+        const l = new THREE.Mesh(new THREE.BoxGeometry(lineLen, 0.02, 0.22), whiteLineMat);
         l.position.set(cx, 0.048, cz + zOff);
         l.receiveShadow = true;
         root.add(l);
       });
     } else {
-      [-ROAD_HALF + 0.25, ROAD_HALF - 0.25].forEach((xOff) => {
-        const l = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.02, lineLen), edgeLineMat);
+      [-ROAD_HALF + 0.35, ROAD_HALF - 0.35].forEach((xOff) => {
+        const l = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, lineLen), whiteLineMat);
         l.position.set(cx + xOff, 0.048, cz);
         l.receiveShadow = true;
         root.add(l);
       });
     }
 
-    // Vạch tim đường đứt đoạn màu vàng
     if (!isStub) {
-      const steps = Math.floor((len - 18) / 14);
-      const ux = dx / (len || 1);
-      const uz = dz / (len || 1);
-      for (let k = 1; k <= steps; k++) {
-        const dist = 9 + (k - 1) * 14;
-        const mx = seg.x1 + ux * dist;
-        const mz = seg.z1 + uz * dist;
-        const dash = new THREE.Mesh(
-          new THREE.BoxGeometry(isAlongX ? 6.0 : 0.22, 0.02, isAlongX ? 0.22 : 6.0),
-          dashMat
+      // 2. Vạch liền đôi màu vàng ở tim đường (cách nhau 0.44m)
+      [-0.22, 0.22].forEach((centerOff) => {
+        const doubleLine = new THREE.Mesh(
+          new THREE.BoxGeometry(
+            isAlongX ? lineLen : 0.18,
+            0.02,
+            isAlongX ? 0.18 : lineLen
+          ),
+          yellowCenterMat
         );
-        dash.position.set(mx, 0.05, mz);
-        root.add(dash);
+        doubleLine.position.set(cx + rx * centerOff, 0.05, cz + rz * centerOff);
+        doubleLine.receiveShadow = true;
+        root.add(doubleLine);
+      });
+
+      // 3. Vạch phân làn đứt đoạn màu trắng ở hai bên (tạo 4 làn xe rõ ràng tại ±ROAD_HALF * 0.5)
+      const laneOffset = ROAD_HALF * 0.5;
+      const dashSpacing = 13.0;
+      const startMargin = ROAD_HALF + 4.0;
+      const endMargin = ROAD_HALF + 4.0;
+      for (let dist = startMargin; dist <= len - endMargin; dist += dashSpacing) {
+        for (const side of [-1, 1]) {
+          const mx = seg.x1 + ux * dist + rx * side * laneOffset;
+          const mz = seg.z1 + uz * dist + rz * side * laneOffset;
+          const dash = new THREE.Mesh(
+            new THREE.BoxGeometry(isAlongX ? 5.2 : 0.2, 0.02, isAlongX ? 0.2 : 5.2),
+            whiteLineMat
+          );
+          dash.position.set(mx, 0.05, mz);
+          dash.receiveShadow = true;
+          root.add(dash);
+        }
       }
     }
   };
@@ -398,11 +564,11 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
   activeSegments.forEach((seg) => renderStreetSegment(seg, false));
   stubSegments.forEach((seg) => renderStreetSegment(seg, true));
 
-  // Vỉa hè nổi hai bên đoạn phố (tách khỏi giao lộ để không đè mặt đường)
+  // Vỉa hè nổi & gờ bó vỉa hai bên đoạn phố (tách khỏi giao lộ để không đè mặt đường)
   const obstacles: Obstacle[] = [];
   const dummy = new THREE.Object3D();
 
-  const buildSidewalkWalls = (seg: StreetSegment, inset = ROAD_HALF + 1.5) => {
+  const buildSidewalkWalls = (seg: StreetSegment, inset = ROAD_HALF + 2.4) => {
     const dx = seg.x2 - seg.x1;
     const dz = seg.z2 - seg.z1;
     const len = Math.hypot(dx, dz);
@@ -419,17 +585,29 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
     const midDist = (usableStart + usableEnd) / 2;
 
     for (const side of [-1, 1]) {
-      const sx = seg.x1 + ux * midDist + rx * side * (ROAD_HALF + 1.1);
-      const sz = seg.z1 + uz * midDist + rz * side * (ROAD_HALF + 1.1);
-      const curbMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(isAlongX ? usableLen : 2.1, 0.16, isAlongX ? 2.1 : usableLen),
-        curbMat
+      // Gờ bó vỉa nổi sát mép đường
+      const curbLipX = seg.x1 + ux * midDist + rx * side * (ROAD_HALF + 0.22);
+      const curbLipZ = seg.z1 + uz * midDist + rz * side * (ROAD_HALF + 0.22);
+      const curbLip = new THREE.Mesh(
+        new THREE.BoxGeometry(isAlongX ? usableLen : 0.44, 0.22, isAlongX ? 0.44 : usableLen),
+        curbLipMat
       );
-      curbMesh.position.set(sx, 0.08, sz);
-      curbMesh.receiveShadow = true;
-      root.add(curbMesh);
+      curbLip.position.set(curbLipX, 0.11, curbLipZ);
+      curbLip.receiveShadow = true;
+      root.add(curbLip);
 
-      // Chướng ngại vật dọc mép lề phố để xe không đâm xuyên qua vỉa hè/tòa nhà
+      // Mặt vỉa hè nổi bên trong gờ bó vỉa
+      const swX = seg.x1 + ux * midDist + rx * side * (ROAD_HALF + 1.65);
+      const swZ = seg.z1 + uz * midDist + rz * side * (ROAD_HALF + 1.65);
+      const swMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(isAlongX ? usableLen : 2.5, 0.18, isAlongX ? 2.5 : usableLen),
+        sidewalkMat
+      );
+      swMesh.position.set(swX, 0.09, swZ);
+      swMesh.receiveShadow = true;
+      root.add(swMesh);
+
+      // Chướng ngại vật dọc mép gờ bó vỉa để xe không đâm xuyên vào vỉa hè/tòa nhà
       for (let d = usableStart; d <= usableEnd; d += 3.0) {
         const ox = seg.x1 + ux * d + rx * side * (ROAD_HALF + 0.95);
         const oz = seg.z1 + uz * d + rz * side * (ROAD_HALF + 0.95);
@@ -440,25 +618,83 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
     }
   };
 
-  activeSegments.forEach((seg) => buildSidewalkWalls(seg, ROAD_HALF + 2.2));
-  stubSegments.forEach((seg) => buildSidewalkWalls(seg, ROAD_HALF + 2.2));
+  activeSegments.forEach((seg) => buildSidewalkWalls(seg, ROAD_HALF + 2.4));
+  stubSegments.forEach((seg) => buildSidewalkWalls(seg, ROAD_HALF + 2.4));
 
-  // Chốt chặn sáng đèn & biển mũi tên phát sáng tại 4 ngã tư
+  // Vạch dừng & mũi tên sơn trên mặt đường trước mỗi ngã tư
+  intersections.forEach((ix) => {
+    const rightX = -ix.inZ;
+    const rightZ = ix.inX;
+    const dotRight = ix.outX * rightX + ix.outZ * rightZ;
+    const turnDir: 'left' | 'right' = dotRight > 0 ? 'right' : 'left';
+    const inYaw = Math.atan2(ix.inX, ix.inZ);
+
+    // Vạch dừng trắng ngang đường ngay trước ngã tư
+    const stopBarDist = ROAD_HALF + 1.2;
+    const stopBar = new THREE.Mesh(
+      new THREE.BoxGeometry(ROAD_HALF * 1.9, 0.02, 0.55),
+      whiteLineMat
+    );
+    stopBar.position.set(ix.cx - ix.inX * stopBarDist, 0.052, ix.cz - ix.inZ * stopBarDist);
+    stopBar.rotation.y = inYaw;
+    root.add(stopBar);
+
+    // Mũi tên chỉ hướng rẽ sơn trên mặt đường tại các làn
+    const arrowTex = createRoadArrowTexture(turnDir);
+    textures.push(arrowTex);
+    const arrowMat = new THREE.MeshStandardMaterial({
+      map: arrowTex,
+      transparent: true,
+      opacity: 0.9,
+      roughness: 0.6,
+      depthWrite: false,
+    });
+    const arrowGeo = new THREE.PlaneGeometry(4.6, 5.4);
+    arrowGeo.rotateX(-Math.PI / 2);
+
+    [-4.5, 4.5].forEach((laneOff) => {
+      const arrowDist = ROAD_HALF + 8.5;
+      const ax = ix.cx - ix.inX * arrowDist + rightX * laneOff;
+      const az = ix.cz - ix.inZ * arrowDist + rightZ * laneOff;
+      const arrowMesh = new THREE.Mesh(arrowGeo, arrowMat);
+      arrowMesh.position.set(ax, 0.055, az);
+      arrowMesh.rotation.y = inYaw + Math.PI;
+      root.add(arrowMesh);
+    });
+  });
+
+  // Chốt chặn sáng đèn & biển mũi tên phát sáng tại 4 ngã tư (đã kiểm chuẩn hướng trái/phải theo góc nhìn người lái)
   {
-    const concreteMat = new THREE.MeshLambertMaterial({ color: 0x334155, flatShading: true });
-    const redStripeMat = new THREE.MeshLambertMaterial({ color: 0xef4444, flatShading: true });
-    const whiteStripeMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc, flatShading: true });
+    const concreteMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.8,
+      flatShading: true,
+    });
+    const redStripeMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0x7f1d1d,
+      emissiveIntensity: 0.25,
+      roughness: 0.5,
+      flatShading: true,
+    });
+    const whiteStripeMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0x475569,
+      emissiveIntensity: 0.22,
+      roughness: 0.45,
+      flatShading: true,
+    });
     const beaconRedMat = new THREE.MeshStandardMaterial({
       color: 0xff3b30,
       emissive: 0xff2a1f,
-      emissiveIntensity: 1.8,
+      emissiveIntensity: 1.9,
       roughness: 0.2,
       flatShading: true,
     });
     const beaconAmberMat = new THREE.MeshStandardMaterial({
       color: 0xffb703,
       emissive: 0xff9f0a,
-      emissiveIntensity: 1.6,
+      emissiveIntensity: 1.7,
       roughness: 0.2,
       flatShading: true,
     });
@@ -469,7 +705,7 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
       cz: number,
       dirX: number,
       dirZ: number,
-      signText: string | null
+      turnSignDir: 'left' | 'right' | 'end' | null
     ) => {
       const dist = ROAD_HALF + 2.6;
       const bx = cx + dirX * dist;
@@ -480,27 +716,26 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
       barGroup.position.set(bx, 0, bz);
       barGroup.rotation.y = yaw;
 
-      // Dải rào chắn bê tông + sọc đỏ trắng phát quang
-      for (let lx = -ROAD_HALF + 0.8; lx <= ROAD_HALF - 0.8; lx += 2.2) {
+      // Dải rào chắn bê tông + sọc đỏ trắng trải khắp mặt đường 18m
+      for (let lx = -ROAD_HALF + 1.0; lx <= ROAD_HALF - 1.0; lx += 2.2) {
         const isRed = Math.round(lx) % 2 === 0;
         const block = new THREE.Mesh(
-          new THREE.BoxGeometry(2.05, 1.15, 1.05),
+          new THREE.BoxGeometry(2.08, 1.15, 1.05),
           isRed ? redStripeMat : whiteStripeMat
         );
         block.position.set(lx, 0.58, 0);
         block.castShadow = true;
         barGroup.add(block);
 
-        const base = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.26, 1.25), concreteMat);
+        const base = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.26, 1.25), concreteMat);
         base.position.set(lx, 0.13, 0);
         barGroup.add(base);
 
-        // Đèn nháy cảnh báo trên đỉnh rào chắn
         const lamp = new THREE.Mesh(
           new THREE.BoxGeometry(0.42, 0.28, 0.42),
           isRed ? beaconRedMat : beaconAmberMat
         );
-        lamp.position.set(lx, 1.3, 0);
+        lamp.position.set(lx, 1.32, 0);
         barGroup.add(lamp);
 
         const worldOx = bx + Math.cos(yaw) * lx;
@@ -508,36 +743,42 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
         obstacles.push({ x: worldOx, z: worldOz, r: 1.15, type: 'barrier' });
       }
 
-      // Biển mũi tên neon dẫn hướng ngay trên rào chắn nhánh đi thẳng
-      if (signText) {
-        const signTex = createSignTexture(
-          signText,
-          'ROAD CLOSED · TURN NOW',
-          '#0b132b',
-          '#fbbf24',
-          '#ef4444'
-        );
+      // Biển mũi tên neon dẫn hướng ngay trên chốt chặn đi thẳng (mặt trước quay về -Z local đối diện người lái)
+      if (turnSignDir) {
+        const signTex =
+          turnSignDir === 'end'
+            ? createSignTexture(
+                'END OF ROUTE',
+                'FINISH AREA · SLOW DOWN',
+                '#0b132b',
+                '#fbbf24',
+                '#ef4444'
+              )
+            : createTurnArrowSignTexture(turnSignDir);
         textures.push(signTex);
+
         const signMat = new THREE.MeshStandardMaterial({
           map: signTex,
           emissive: 0xffffff,
           emissiveMap: signTex,
-          emissiveIntensity: 0.72,
-          roughness: 0.35,
+          emissiveIntensity: 0.85,
+          roughness: 0.3,
         });
 
-        [-2.8, 2.8].forEach((px) => {
-          const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 3.6, 0.28), postMat);
-          post.position.set(px, 1.8, 0.2);
+        [-3.6, 3.6].forEach((px) => {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.3, 4.1, 0.3), postMat);
+          post.position.set(px, 2.05, 0.22);
           barGroup.add(post);
         });
 
-        const board = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.2, 0.22), postMat);
-        board.position.set(0, 3.1, 0.2);
+        const board = new THREE.Mesh(new THREE.BoxGeometry(9.4, 2.8, 0.24), postMat);
+        board.position.set(0, 3.55, 0.22);
         barGroup.add(board);
 
-        const front = new THREE.Mesh(new THREE.PlaneGeometry(6.9, 1.95), signMat);
-        front.position.set(0, 3.1, 0.07);
+        // PlaneGeometry quay Y = PI: mặt trước hướng về phía xe lao tới (-Z local),
+        // U=0 nằm ở +X local (bên TRÁI màn hình người lái), U=1 nằm ở -X local (bên PHẢI màn hình người lái)
+        const front = new THREE.Mesh(new THREE.PlaneGeometry(9.0, 2.52), signMat);
+        front.position.set(0, 3.55, 0.08);
         front.rotation.y = Math.PI;
         barGroup.add(front);
       }
@@ -546,36 +787,44 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
     };
 
     for (const ix of intersections) {
-      // Chặn nhánh đi thẳng (với biển chỉ dẫn lớn hướng rẽ)
-      placeBarricadeAcrossBranch(ix.cx, ix.cz, ix.inX, ix.inZ, ix.turnLabel);
+      // Tính chính xác hướng rẽ theo góc nhìn người lái (Right = (-inZ, inX))
+      const rightX = -ix.inZ;
+      const rightZ = ix.inX;
+      const dotRight = ix.outX * rightX + ix.outZ * rightZ;
+      const turnDir: 'left' | 'right' = dotRight > 0 ? 'right' : 'left';
+
+      // Chặn nhánh đi thẳng với biển mũi tên chỉ đúng hướng rẽ mở
+      placeBarricadeAcrossBranch(ix.cx, ix.cz, ix.inX, ix.inZ, turnDir);
       // Chặn nhánh rẽ sai hướng (-out)
       placeBarricadeAcrossBranch(ix.cx, ix.cz, -ix.outX, -ix.outZ, null);
     }
 
     // Chốt chặn cuối đường sau vạch đích
-    placeBarricadeAcrossBranch(FINISH_X, END_BARRIER_Z - ROAD_HALF - 2.6, 0, 1, 'END OF ROUTE');
+    placeBarricadeAcrossBranch(FINISH_X, END_BARRIER_Z - ROAD_HALF - 2.6, 0, 1, 'end');
   }
 
-  // Đèn đường phát sáng & quầng sáng trên mặt đường (InstancedMesh hiệu năng cao)
+  // Đèn đường hai bên vỉa hè & quầng sáng ấm hắt xuống mặt đường nhựa tối màu
   {
     const poleGeo = mergeColored([
-      { geo: new THREE.CylinderGeometry(0.12, 0.18, 7.6, 5).translate(0, 3.8, 0), color: 0x334155 },
-      { geo: new THREE.BoxGeometry(1.8, 0.18, 0.32).translate(0.75, 7.55, 0), color: 0x1e293b },
+      { geo: new THREE.CylinderGeometry(0.13, 0.2, 8.6, 6).translate(0, 4.3, 0), color: 0x334155 },
+      { geo: new THREE.BoxGeometry(2.4, 0.2, 0.34).translate(1.05, 8.5, 0), color: 0x1e293b },
     ]);
     const poleMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-    const bulbGeo = new THREE.BoxGeometry(0.95, 0.16, 0.36).translate(1.25, 7.42, 0);
+    const bulbGeo = new THREE.BoxGeometry(1.15, 0.16, 0.42).translate(1.85, 8.36, 0);
     const bulbMat = new THREE.MeshStandardMaterial({
-      color: 0xfff3b0,
+      color: 0xfff8dc,
       emissive: 0xffd166,
-      emissiveIntensity: 1.9,
-      roughness: 0.2,
+      emissiveIntensity: 2.2,
+      roughness: 0.18,
     });
-    const poolGeo = new THREE.CircleGeometry(4.6, 12);
+    const poolTex = createLightPoolTexture();
+    textures.push(poolTex);
+    const poolGeo = new THREE.PlaneGeometry(11.5, 11.5);
     poolGeo.rotateX(-Math.PI / 2);
     const poolMat = new THREE.MeshBasicMaterial({
-      color: 0xffd166,
+      map: poolTex,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.48,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -589,14 +838,14 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
       const uz = dz / (len || 1);
       const rx = -uz;
       const rz = ux;
-      for (let d = 16; d <= len - 16; d += 34) {
+      for (let d = 18; d <= len - 18; d += 34) {
         for (const side of [-1, 1]) {
-          const lx = seg.x1 + ux * d + rx * side * (ROAD_HALF + 1.2);
-          const lz = seg.z1 + uz * d + rz * side * (ROAD_HALF + 1.2);
+          const lx = seg.x1 + ux * d + rx * side * (ROAD_HALF + 1.25);
+          const lz = seg.z1 + uz * d + rz * side * (ROAD_HALF + 1.25);
           if (getDistToAllStreets(lx, lz) < ROAD_HALF + 0.6) continue;
           const yaw = Math.atan2(-rx * side, -rz * side) - Math.PI / 2;
-          const poolX = seg.x1 + ux * d + rx * side * (ROAD_HALF - 1.8);
-          const poolZ = seg.z1 + uz * d + rz * side * (ROAD_HALF - 1.8);
+          const poolX = seg.x1 + ux * d + rx * side * (ROAD_HALF - 2.6);
+          const poolZ = seg.z1 + uz * d + rz * side * (ROAD_HALF - 2.6);
           lampSpots.push({ x: lx, z: lz, yaw, poolX, poolZ });
         }
       }
@@ -607,14 +856,14 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
       const bulbInst = new THREE.InstancedMesh(bulbGeo, bulbMat, lampSpots.length);
       const poolInst = new THREE.InstancedMesh(poolGeo, poolMat, lampSpots.length);
       lampSpots.forEach((lp, i) => {
-        dummy.position.set(lp.x, 0.12, lp.z);
+        dummy.position.set(lp.x, 0.16, lp.z);
         dummy.rotation.set(0, lp.yaw, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         poleInst.setMatrixAt(i, dummy.matrix);
         bulbInst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(lp.poolX, 0.055, lp.poolZ);
+        dummy.position.set(lp.poolX, 0.056, lp.poolZ);
         dummy.rotation.set(0, 0, 0);
         dummy.updateMatrix();
         poolInst.setMatrixAt(i, dummy.matrix);
@@ -629,21 +878,22 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
     }
   }
 
-  // Nhà cao tầng Low Poly hai bên phố với cửa sổ sáng đèn đêm
+  // Nhà cao tầng Low Poly hai bên phố đa dạng chiều cao & màu cửa sổ sáng đèn (vàng ấm, trắng, xanh cyan)
   {
-    const winTexGold = createWindowFacadeTexture('#ffd166', 101);
-    const winTexCyan = createWindowFacadeTexture('#38bdf8', 202);
-    const winTexWarm = createWindowFacadeTexture('#fb923c', 303);
-    textures.push(winTexGold, winTexCyan, winTexWarm);
+    const winTexWarmCyan = createWindowFacadeTexture(['#ffd166', '#f8fafc', '#38bdf8'], 0.58, 101);
+    const winTexCyanWhite = createWindowFacadeTexture(['#38bdf8', '#f8fafc', '#ffd166'], 0.54, 202);
+    const winTexGoldWhite = createWindowFacadeTexture(['#ffd166', '#ffe8a3', '#f8fafc'], 0.62, 303);
+    const winTexUrbanMix = createWindowFacadeTexture(['#f8fafc', '#38bdf8', '#fde047'], 0.5, 404);
+    textures.push(winTexWarmCyan, winTexCyanWhite, winTexGoldWhite, winTexUrbanMix);
 
-    const facadeMats = [winTexGold, winTexCyan, winTexWarm].map(
+    const facadeMats = [winTexWarmCyan, winTexCyanWhite, winTexGoldWhite, winTexUrbanMix].map(
       (tex) =>
         new THREE.MeshStandardMaterial({
           map: tex,
           emissive: 0xffffff,
           emissiveMap: tex,
-          emissiveIntensity: 0.82,
-          roughness: 0.7,
+          emissiveIntensity: 0.9,
+          roughness: 0.68,
           flatShading: true,
         })
     );
@@ -651,7 +901,7 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
       new THREE.MeshStandardMaterial({
         color: 0x38bdf8,
         emissive: 0x0ea5e9,
-        emissiveIntensity: 1.35,
+        emissiveIntensity: 1.4,
         flatShading: true,
       }),
       new THREE.MeshStandardMaterial({
@@ -661,9 +911,15 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
         flatShading: true,
       }),
       new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        emissive: 0x94a3b8,
+        emissiveIntensity: 1.1,
+        flatShading: true,
+      }),
+      new THREE.MeshStandardMaterial({
         color: 0xf43f5e,
         emissive: 0xe11d48,
-        emissiveIntensity: 1.25,
+        emissiveIntensity: 1.3,
         flatShading: true,
       }),
     ];
@@ -682,13 +938,13 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
       const isAlongX = Math.abs(dx) > Math.abs(dz);
 
       for (const side of [-1, 1]) {
-        for (let d = 14; d <= len - 14; d += 26) {
-          const wStreet = rr(16, 22);
-          const depth = rr(15, 24);
-          const off = ROAD_HALF + 4.2 + depth * 0.5;
+        for (let d = 16; d <= len - 16; d += 27) {
+          const wStreet = rr(16, 23);
+          const depth = rr(15, 25);
+          const off = SIDEWALK_EDGE + 1.6 + depth * 0.5;
           const bx = seg.x1 + ux * d + rx * side * off;
           const bz = seg.z1 + uz * d + rz * side * off;
-          const clearanceNeeded = SIDEWALK_EDGE + depth * 0.5 + 1.0;
+          const clearanceNeeded = SIDEWALK_EDGE + depth * 0.5 + 0.8;
           if (getDistToAllStreets(bx, bz) < clearanceNeeded) continue;
           const overlap = buildingSpots.some(
             (b) => Math.abs(b.x - bx) < (b.w + wStreet) * 0.45 && Math.abs(b.z - bz) < (b.d + depth) * 0.45
@@ -699,7 +955,7 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
             z: bz,
             w: isAlongX ? wStreet : depth,
             d: isAlongX ? depth : wStreet,
-            h: rr(24, 72),
+            h: rr(22, 82),
           });
         }
       }
@@ -707,8 +963,8 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
 
     activeSegments.forEach(addBuildingsAlongSegment);
 
-    // Thêm hàng tòa nhà nền phía sau để đường chân trời dày đặc đô thị
-    for (let i = 0; i < 65; i++) {
+    // Hàng cao ốc nền phía sau tạo đường chân trời đa tầng
+    for (let i = 0; i < 75; i++) {
       const seg = activeSegments[Math.floor(rand() * activeSegments.length)];
       const dx = seg.x2 - seg.x1;
       const dz = seg.z2 - seg.z1;
@@ -718,23 +974,23 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
       const rx = -uz;
       const rz = ux;
       const side = rand() < 0.5 ? -1 : 1;
-      const d = rr(-20, len + 20);
-      const off = rr(ROAD_HALF + 32, 72);
+      const d = rr(-24, len + 24);
+      const off = rr(SIDEWALK_EDGE + 28, 76);
       const bx = seg.x1 + ux * d + rx * side * off;
       const bz = seg.z1 + uz * d + rz * side * off;
-      if (getDistToAllStreets(bx, bz) < ROAD_HALF + 22) continue;
+      if (getDistToAllStreets(bx, bz) < SIDEWALK_EDGE + 18) continue;
       buildingSpots.push({
         x: bx,
         z: bz,
-        w: rr(18, 28),
-        d: rr(18, 28),
-        h: rr(35, 92),
+        w: rr(18, 30),
+        d: rr(18, 30),
+        h: rr(36, 104),
       });
     }
 
     const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const batches: Array<Array<typeof buildingSpots[number]>> = [[], [], []];
-    buildingSpots.forEach((b, idx) => batches[idx % 3].push(b));
+    const batches: Array<Array<typeof buildingSpots[number]>> = [[], [], [], []];
+    buildingSpots.forEach((b, idx) => batches[idx % 4].push(b));
 
     batches.forEach((list, bIdx) => {
       if (!list.length) return;
@@ -749,13 +1005,13 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
         dummy.updateMatrix();
         towerInst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(b.x, b.h + 0.4, b.z);
-        dummy.scale.set(b.w * 0.92, 0.8, b.d * 0.92);
+        dummy.position.set(b.x, b.h + 0.45, b.z);
+        dummy.scale.set(b.w * 0.9, 0.9, b.d * 0.9);
         dummy.updateMatrix();
         crownInst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(b.x, b.h + 2.4, b.z);
-        dummy.scale.set(b.w * 0.56, 3.2, b.d * 0.56);
+        dummy.position.set(b.x, b.h + 2.6, b.z);
+        dummy.scale.set(b.w * 0.54, 3.6, b.d * 0.54);
         dummy.updateMatrix();
         capInst.setMatrixAt(i, dummy.matrix);
       });
@@ -772,14 +1028,14 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
 
   // Vạch xuất phát & Cổng Start (0, 0, 0)
   {
-    const startChecker = buildCheckerLine(ROAD_HALF * 2, 0.058, 14, 2, 0.6);
+    const startChecker = buildCheckerLine(ROAD_HALF * 2, 0.058, 18, 2, 0.6);
     startChecker.position.set(0, 0, START_Z);
     root.add(startChecker);
 
     const startArch = buildGantryArch(
       ROAD_HALF * 2,
       'NIGHT CITY · SPRINT',
-      '90° INTERSECTIONS AHEAD',
+      '4-LANE 90° INTERSECTIONS',
       textures,
       true
     );
@@ -790,12 +1046,12 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
     for (let slot = 0; slot < 5; slot++) {
       const gSpawn = getGridSpawn(slot);
       const boxGroup = new THREE.Group();
-      const frontBar = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.02, 0.16), lineMat);
+      const frontBar = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.02, 0.16), lineMat);
       frontBar.position.set(0, 0.054, 1.9);
       const leftBar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.02, 1.3), lineMat);
-      leftBar.position.set(-0.98, 0.054, 1.25);
+      leftBar.position.set(-1.08, 0.054, 1.25);
       const rightBar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.02, 1.3), lineMat);
-      rightBar.position.set(0.98, 0.054, 1.25);
+      rightBar.position.set(1.08, 0.054, 1.25);
       boxGroup.add(frontBar, leftBar, rightBar);
       boxGroup.position.set(gSpawn.x, 0, gSpawn.z);
       boxGroup.rotation.y = gSpawn.yaw;
@@ -805,7 +1061,7 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
 
   // Cổng về đích tại đại lộ cuối (20, 0, 880)
   {
-    const finishChecker = buildCheckerLine(ROAD_HALF * 2, 0.058, 14, 3, 0.7);
+    const finishChecker = buildCheckerLine(ROAD_HALF * 2, 0.058, 18, 3, 0.7);
     finishChecker.position.set(FINISH_X, 0, FINISH_Z);
     root.add(finishChecker);
 
@@ -829,7 +1085,7 @@ export function buildNightCityWorld(scene: THREE.Scene): WorldInstance {
     root,
     samples,
     cornerRingIndices,
-    ROAD_HALF + 0.9
+    ROAD_HALF - 0.5
   );
 
   return {

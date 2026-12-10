@@ -203,7 +203,7 @@ export class GameEngine {
 
     this.world = createWorld(this.scene, this.currentMapId);
     this.applyMapAtmosphere();
-    this.carCtrl = createCar(this.scene, this.world);
+    this.carCtrl = createCar(this.scene, this.world, { isLocalCar: true });
     this.sound = new SoundSynth();
     this.clock = new THREE.Clock();
 
