@@ -70,15 +70,34 @@ export type KeyAction =
 
 export type KeyBindings = Record<KeyAction, string>;
 
+export type ExhaustType = 'stock' | 'dual_titanium' | 'jdm_blast' | 'side_exit';
+export type FrontBumperType = 'stock' | 'splitter_canards' | 'rally_guard';
+export type HoodStyleType = 'stock' | 'turbo_scoop' | 'exposed_engine';
+export type RimStyleType = 'sport_5spoke' | 'rally_turbofan' | 'deep_dish';
+
 export interface CarTuningConfig {
+  primaryColor: string;
+  secondaryColor: string;
+  hoodLength: number;
+  rearLength: number;
+  bodyWidth: number;
+  rideHeight: number;
+  wheelSize: number;
+  wheelCamber: number;
+  spoilerSize: number;
+  exhaustType: ExhaustType;
+  frontBumper: FrontBumperType;
+  hoodStyle: HoodStyleType;
+  fenderFlares: boolean;
+  rimStyle: RimStyleType;
   enginePower: number;
   tireGrip: number;
-  rideHeight: number;
   suspensionStiffness: number;
   gearRatio: number;
-  color: string;
-  rearWing: boolean;
   fogLights: boolean;
+  /** Legacy aliases kept optional for backward compatibility */
+  color?: string;
+  rearWing?: boolean;
 }
 
 export interface GameSettings {

@@ -1,19 +1,44 @@
-import { CarTuningConfig, GameSettings, KeyAction, KeyBindings } from '../types/game.types';
+import {
+  CarTuningConfig,
+  ExhaustType,
+  FrontBumperType,
+  GameSettings,
+  HoodStyleType,
+  KeyAction,
+  KeyBindings,
+  RimStyleType,
+} from '../types/game.types';
 
 const STORAGE_NAME_KEY = 'rally_player_name';
-const STORAGE_GARAGE_KEY = 'rally_garage_config_v1';
+const STORAGE_GARAGE_KEY = 'rally_garage_config_v2';
 const STORAGE_AUDIO_KEY = 'rally_audio_settings';
 const STORAGE_CONTROL_KEY = 'rally_control_settings_v1';
 const STORAGE_KEYBINDINGS_KEY = 'rally_key_bindings_v1';
 
+const VALID_EXHAUST_TYPES: ExhaustType[] = ['stock', 'dual_titanium', 'jdm_blast', 'side_exit'];
+const VALID_FRONT_BUMPERS: FrontBumperType[] = ['stock', 'splitter_canards', 'rally_guard'];
+const VALID_HOOD_STYLES: HoodStyleType[] = ['stock', 'turbo_scoop', 'exposed_engine'];
+const VALID_RIM_STYLES: RimStyleType[] = ['sport_5spoke', 'rally_turbofan', 'deep_dish'];
+
 export const DEFAULT_TUNING: CarTuningConfig = {
+  primaryColor: '#d62828',
+  secondaryColor: '#1e2228',
+  hoodLength: 0.5,
+  rearLength: 0.5,
+  bodyWidth: 0.5,
+  rideHeight: 0.5,
+  wheelSize: 0.5,
+  wheelCamber: 0.5,
+  spoilerSize: 0.5,
+  exhaustType: 'stock',
+  frontBumper: 'stock',
+  hoodStyle: 'stock',
+  fenderFlares: false,
+  rimStyle: 'sport_5spoke',
   enginePower: 1.0,
   tireGrip: 1.0,
-  rideHeight: 0.0,
   suspensionStiffness: 1.0,
   gearRatio: 1.0,
-  color: '#d62828',
-  rearWing: false,
   fogLights: false,
 };
 
@@ -152,20 +177,159 @@ export function savePlayerName(name: string): void {
   }
 }
 
+function clamp01(value: unknown, fallback = 0.5): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(1, Math.max(0, Math.round(num * 100) / 100));
+}
+
+function clampRange(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function sanitizeHexColor(raw: unknown, fallback: string): string {
+  if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim())) {
+    return raw.trim();
+  }
+  return fallback;
+}
+
+function sanitizeEnum<T extends string>(raw: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof raw === 'string' && (allowed as readonly string[]).includes(raw) ? (raw as T) : fallback;
+}
+
+export function normalizeCarTuningConfig(
+  raw?: Partial<CarTuningConfig> | Record<string, unknown> | null,
+  isLegacy = false
+): CarTuningConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_TUNING };
+  }
+  const src = raw as Record<string, unknown>;
+  const primaryColor = sanitizeHexColor(
+    src.primaryColor ?? src.color,
+    DEFAULT_TUNING.primaryColor
+  );
+  const secondaryColor = sanitizeHexColor(src.secondaryColor, DEFAULT_TUNING.secondaryColor);
+
+  let rideHeight = DEFAULT_TUNING.rideHeight;
+  if (typeof src.rideHeight === 'number' && Number.isFinite(src.rideHeight)) {
+    if (isLegacy || src.rideHeight < 0) {
+      rideHeight = clamp01((src.rideHeight + 0.1) / 0.28, DEFAULT_TUNING.rideHeight);
+    } else {
+      rideHeight = clamp01(src.rideHeight, DEFAULT_TUNING.rideHeight);
+    }
+  }
+
+  let spoilerSize = DEFAULT_TUNING.spoilerSize;
+  if (typeof src.spoilerSize === 'number' && Number.isFinite(src.spoilerSize)) {
+    spoilerSize = clamp01(src.spoilerSize, DEFAULT_TUNING.spoilerSize);
+  } else if (typeof src.rearWing === 'boolean') {
+    spoilerSize = src.rearWing ? 0.65 : 0;
+  }
+
+  return {
+    primaryColor,
+    secondaryColor,
+    hoodLength: clamp01(src.hoodLength, DEFAULT_TUNING.hoodLength),
+    rearLength: clamp01(src.rearLength, DEFAULT_TUNING.rearLength),
+    bodyWidth: clamp01(src.bodyWidth, DEFAULT_TUNING.bodyWidth),
+    rideHeight,
+    wheelSize: clamp01(src.wheelSize, DEFAULT_TUNING.wheelSize),
+    wheelCamber: clamp01(src.wheelCamber, DEFAULT_TUNING.wheelCamber),
+    spoilerSize,
+    exhaustType: sanitizeEnum(src.exhaustType, VALID_EXHAUST_TYPES, DEFAULT_TUNING.exhaustType),
+    frontBumper: sanitizeEnum(src.frontBumper, VALID_FRONT_BUMPERS, DEFAULT_TUNING.frontBumper),
+    hoodStyle: sanitizeEnum(src.hoodStyle, VALID_HOOD_STYLES, DEFAULT_TUNING.hoodStyle),
+    fenderFlares: Boolean(src.fenderFlares ?? DEFAULT_TUNING.fenderFlares),
+    rimStyle: sanitizeEnum(src.rimStyle, VALID_RIM_STYLES, DEFAULT_TUNING.rimStyle),
+    enginePower: clampRange(src.enginePower, 0.8, 1.6, DEFAULT_TUNING.enginePower),
+    tireGrip: clampRange(src.tireGrip, 0.45, 1.45, DEFAULT_TUNING.tireGrip),
+    suspensionStiffness: clampRange(
+      src.suspensionStiffness,
+      0.5,
+      1.8,
+      DEFAULT_TUNING.suspensionStiffness
+    ),
+    gearRatio: clampRange(src.gearRatio, 0.75, 1.3, DEFAULT_TUNING.gearRatio),
+    fogLights: Boolean(src.fogLights),
+  };
+}
+
+const RANDOM_PRIMARY_PALETTE = [
+  '#d62828',
+  '#1d4ed8',
+  '#eab308',
+  '#ea580c',
+  '#10b981',
+  '#06b6d4',
+  '#e8e8e8',
+  '#22262e',
+  '#7c3aed',
+];
+
+const RANDOM_SECONDARY_PALETTE = [
+  '#1e2228',
+  '#f8fafc',
+  '#f59e0b',
+  '#ef4444',
+  '#0f172a',
+  '#38bdf8',
+  '#d4d4d8',
+];
+
+export function createRandomCarTuning(current?: Partial<CarTuningConfig>): CarTuningConfig {
+  const rand01 = () => Math.round(Math.random() * 20) / 20;
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)];
+  const primaryColor = pick(RANDOM_PRIMARY_PALETTE);
+  const candidates = RANDOM_SECONDARY_PALETTE.filter(
+    (c) => c.toLowerCase() !== primaryColor.toLowerCase()
+  );
+  const secondaryColor = pick(candidates) || '#1e2228';
+
+  return normalizeCarTuningConfig({
+    ...current,
+    primaryColor,
+    secondaryColor,
+    hoodLength: rand01(),
+    rearLength: rand01(),
+    bodyWidth: rand01(),
+    rideHeight: rand01(),
+    wheelSize: rand01(),
+    wheelCamber: rand01(),
+    spoilerSize: Math.random() < 0.15 ? 0 : Math.max(0.05, rand01()),
+    exhaustType: pick(VALID_EXHAUST_TYPES),
+    frontBumper: pick(VALID_FRONT_BUMPERS),
+    hoodStyle: pick(VALID_HOOD_STYLES),
+    fenderFlares: Math.random() >= 0.4,
+    rimStyle: pick(VALID_RIM_STYLES),
+  });
+}
+
 export function loadGarageConfig(): CarTuningConfig {
   try {
     const raw = localStorage.getItem(STORAGE_GARAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<CarTuningConfig>;
-      return { ...DEFAULT_TUNING, ...parsed };
+      return normalizeCarTuningConfig(parsed, false);
     }
-    const legacyKeys = ['rally_car_config', 'carConfig', 'garageConfig', 'rallyCarConfig'];
+    const legacyKeys = [
+      'rally_garage_config_v1',
+      'rally_car_config',
+      'carConfig',
+      'garageConfig',
+      'rallyCarConfig',
+    ];
     for (const key of legacyKeys) {
       const legacyRaw = localStorage.getItem(key);
       if (legacyRaw) {
         const parsed = JSON.parse(legacyRaw) as Partial<CarTuningConfig>;
         if (parsed && typeof parsed === 'object') {
-          return { ...DEFAULT_TUNING, ...parsed };
+          const migrated = normalizeCarTuningConfig(parsed, true);
+          saveGarageConfig(migrated);
+          return migrated;
         }
       }
     }
@@ -177,7 +341,8 @@ export function loadGarageConfig(): CarTuningConfig {
 
 export function saveGarageConfig(config: CarTuningConfig): void {
   try {
-    localStorage.setItem(STORAGE_GARAGE_KEY, JSON.stringify(config));
+    const normalized = normalizeCarTuningConfig(config, false);
+    localStorage.setItem(STORAGE_GARAGE_KEY, JSON.stringify(normalized));
   } catch {
     // Ignore storage errors
   }

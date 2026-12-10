@@ -284,30 +284,33 @@
   transition: width 0.04s linear;
 }
 
-/* Garage Modal (Left Dock) */
+/* Garage 3D Showroom Modal */
 .garage-overlay {
   position: fixed;
   inset: 0;
-  z-index: 35;
-  pointer-events: none;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(11, 8, 6, 0.78);
+  pointer-events: auto;
 }
 
-.garage-panel {
-  pointer-events: auto;
-  position: absolute;
-  left: 16px;
-  top: 16px;
-  bottom: 16px;
-  width: 344px;
-  max-width: calc(100vw - 32px);
+.garage-showroom-panel {
+  width: 1080px;
+  max-width: 100%;
+  height: min(680px, calc(100vh - 36px));
+  max-height: calc(100vh - 36px);
   display: flex;
   flex-direction: column;
   padding: 16px 18px;
-  background: rgba(22, 15, 12, 0.94);
+  background: rgba(22, 15, 12, 0.97);
   color: #f5efe8;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+  border-radius: 16px;
+  border: 1px solid rgba(255, 183, 77, 0.34);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
 }
 
 .garage-header {
@@ -317,21 +320,28 @@
   margin-bottom: 12px;
   padding-bottom: 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.garage-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .garage-header h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 18px;
   color: #ffcc80;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.5px;
 }
 
 .garage-close-btn {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border: none;
-  border-radius: 6px;
+  border-radius: 7px;
   background: rgba(255, 255, 255, 0.1);
   color: #f5efe8;
   font-size: 14px;
@@ -343,13 +353,132 @@
 }
 
 .garage-close-btn:hover {
-  background: rgba(255, 82, 82, 0.4);
+  background: rgba(255, 82, 82, 0.45);
+}
+
+.garage-columns {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(320px, 0.92fr);
+  gap: 16px;
+}
+
+.garage-showroom-stage {
+  position: relative;
+  min-height: 280px;
+  height: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 183, 77, 0.22);
+  background: #13100e;
+}
+
+.garage-showroom-canvas-wrap {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.garage-showroom-canvas-wrap:active {
+  cursor: grabbing;
+}
+
+.garage-showroom-bar {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.garage-showroom-hint {
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(18, 13, 10, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #d7ccc8;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.garage-cam-reset-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 183, 77, 0.4);
+  background: rgba(26, 18, 13, 0.9);
+  color: #ffcc80;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.garage-cam-reset-btn:hover {
+  background: rgba(255, 183, 77, 0.22);
+  border-color: #ffb74d;
+}
+
+.garage-controls-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.garage-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  flex-shrink: 0;
+}
+
+.garage-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #bcaaa4;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.garage-tab-btn:hover {
+  color: #f5efe8;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.garage-tab-btn.active {
+  background: rgba(239, 108, 0, 0.24);
+  border-color: rgba(255, 183, 77, 0.55);
+  color: #ffcc80;
 }
 
 .garage-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding-right: 4px;
+  padding-right: 6px;
 }
 
 .garage-scroll::-webkit-scrollbar {
@@ -365,8 +494,112 @@
   margin-bottom: 14px;
 }
 
+.kit-group {
+  margin-bottom: 11px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.kit-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.kit-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f5efe8;
+}
+
+.kit-fire-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 138, 101, 0.45);
+  background: rgba(255, 109, 0, 0.18);
+  color: #ffb74d;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.kit-fire-btn:hover {
+  background: rgba(255, 109, 0, 0.34);
+  border-color: #ffab40;
+  color: #fff;
+}
+
+.kit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.kit-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.kit-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.045);
+  color: #e0d6ce;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, transform 0.12s;
+}
+
+.kit-card:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 183, 77, 0.4);
+}
+
+.kit-card.active {
+  background: rgba(239, 108, 0, 0.22);
+  border-color: #ffb74d;
+  box-shadow: inset 0 0 0 1px rgba(255, 183, 77, 0.3);
+}
+
+.kit-card-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.2;
+}
+
+.kit-card.active .kit-card-title {
+  color: #ffcc80;
+}
+
+.kit-card-desc {
+  font-size: 10.5px;
+  color: #a1887f;
+  line-height: 1.25;
+}
+
+.kit-card.active .kit-card-desc {
+  color: #e6d3c2;
+}
+
 .tune-item {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   padding: 9px 11px;
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.045);
@@ -377,6 +610,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 12.5px;
   font-weight: 600;
   margin-bottom: 5px;
@@ -385,6 +619,7 @@
 .tune-val {
   color: #ffcc80;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .tune-item input[type='range'] {
@@ -401,16 +636,25 @@
   color: #a1887f;
 }
 
+.color-picker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .color-swatches {
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .color-dot {
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
-  border: 2.5px solid rgba(255, 255, 255, 0.25);
+  border: 2px solid rgba(255, 255, 255, 0.26);
   cursor: pointer;
   transition: transform 0.12s, border-color 0.12s, box-shadow 0.12s;
 }
@@ -423,6 +667,55 @@
   border-color: #ffb74d;
   box-shadow: 0 0 10px rgba(255, 183, 77, 0.75);
   transform: scale(1.12);
+}
+
+.color-custom-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 11px;
+  font-weight: 700;
+  color: #e0d4c8;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.color-custom-pill input[type='color'] {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.garage-perf-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #ffcc80;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.garage-perf-toggle:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.garage-perf-body {
+  margin-top: 8px;
 }
 
 .toggle-row {
@@ -494,25 +787,44 @@
 
 .garage-footer {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
 }
 
+.garage-random-btn,
 .garage-reset-btn,
 .garage-done-btn {
-  flex: 1;
-  padding: 9px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 11px;
   border: none;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.15s;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.garage-random-btn {
+  flex: 1.2;
+  background: rgba(255, 183, 77, 0.16);
+  border: 1px solid rgba(255, 183, 77, 0.45);
+  color: #ffcc80;
+}
+
+.garage-random-btn:hover {
+  background: rgba(255, 183, 77, 0.28);
+  color: #fff;
 }
 
 .garage-reset-btn {
+  flex: 1.1;
   background: rgba(255, 255, 255, 0.1);
   color: #e0d6ce;
 }
@@ -522,12 +834,31 @@
 }
 
 .garage-done-btn {
+  flex: 0.9;
   background: #ef6c00;
   color: #fff;
 }
 
 .garage-done-btn:hover {
   background: #f57c00;
+}
+
+@media (max-width: 860px) {
+  .garage-showroom-panel {
+    height: auto;
+    max-height: calc(100vh - 24px);
+    padding: 14px;
+  }
+
+  .garage-columns {
+    grid-template-columns: 1fr;
+    grid-template-rows: 260px minmax(0, 1fr);
+  }
+
+  .garage-showroom-stage {
+    min-height: 240px;
+    height: 260px;
+  }
 }
 
 /* Settings Modal */

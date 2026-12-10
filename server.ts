@@ -130,6 +130,114 @@ function sanitizeMapId(rawMap: unknown): MapId {
   return DEFAULT_MAP_ID;
 }
 
+function clamp01(val: unknown, fallback = 0.5): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(1, Math.max(0, Math.round(num * 100) / 100));
+}
+
+function clampNum(val: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function sanitizeHexColor(raw: unknown, fallback: string): string {
+  if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim())) {
+    return raw.trim();
+  }
+  return fallback;
+}
+
+const VALID_EXHAUST_TYPES = new Set(['stock', 'dual_titanium', 'jdm_blast', 'side_exit']);
+const VALID_FRONT_BUMPERS = new Set(['stock', 'splitter_canards', 'rally_guard']);
+const VALID_HOOD_STYLES = new Set(['stock', 'turbo_scoop', 'exposed_engine']);
+const VALID_RIM_STYLES = new Set(['sport_5spoke', 'rally_turbofan', 'deep_dish']);
+
+function sanitizeEnumField(
+  raw: unknown,
+  allowed: Set<string>,
+  fallback: string
+): string {
+  return typeof raw === 'string' && allowed.has(raw) ? raw : fallback;
+}
+
+function sanitizeCarConfig(
+  raw: unknown,
+  existing?: Record<string, unknown>
+): Record<string, unknown> {
+  const src =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const prev = existing || {};
+
+  const primaryColor = sanitizeHexColor(
+    src.primaryColor ?? src.color ?? prev.primaryColor ?? prev.color,
+    '#d62828'
+  );
+  const secondaryColor = sanitizeHexColor(
+    src.secondaryColor ?? prev.secondaryColor,
+    '#1e2228'
+  );
+
+  let rideHeight = clamp01(prev.rideHeight, 0.5);
+  if (typeof src.rideHeight === 'number' && Number.isFinite(src.rideHeight)) {
+    rideHeight =
+      src.rideHeight < 0
+        ? clamp01((src.rideHeight + 0.1) / 0.28, 0.5)
+        : clamp01(src.rideHeight, 0.5);
+  }
+
+  let spoilerSize = clamp01(prev.spoilerSize, 0.5);
+  if (typeof src.spoilerSize === 'number' && Number.isFinite(src.spoilerSize)) {
+    spoilerSize = clamp01(src.spoilerSize, 0.5);
+  } else if (typeof src.rearWing === 'boolean') {
+    spoilerSize = src.rearWing ? 0.65 : 0;
+  }
+
+  return {
+    primaryColor,
+    secondaryColor,
+    hoodLength: clamp01(src.hoodLength ?? prev.hoodLength, 0.5),
+    rearLength: clamp01(src.rearLength ?? prev.rearLength, 0.5),
+    bodyWidth: clamp01(src.bodyWidth ?? prev.bodyWidth, 0.5),
+    rideHeight,
+    wheelSize: clamp01(src.wheelSize ?? prev.wheelSize, 0.5),
+    wheelCamber: clamp01(src.wheelCamber ?? prev.wheelCamber, 0.5),
+    spoilerSize,
+    exhaustType: sanitizeEnumField(
+      src.exhaustType ?? prev.exhaustType,
+      VALID_EXHAUST_TYPES,
+      'stock'
+    ),
+    frontBumper: sanitizeEnumField(
+      src.frontBumper ?? prev.frontBumper,
+      VALID_FRONT_BUMPERS,
+      'stock'
+    ),
+    hoodStyle: sanitizeEnumField(
+      src.hoodStyle ?? prev.hoodStyle,
+      VALID_HOOD_STYLES,
+      'stock'
+    ),
+    fenderFlares: Boolean(src.fenderFlares ?? prev.fenderFlares ?? false),
+    rimStyle: sanitizeEnumField(
+      src.rimStyle ?? prev.rimStyle,
+      VALID_RIM_STYLES,
+      'sport_5spoke'
+    ),
+    enginePower: clampNum(src.enginePower ?? prev.enginePower, 0.8, 1.6, 1.0),
+    tireGrip: clampNum(src.tireGrip ?? prev.tireGrip, 0.45, 1.45, 1.0),
+    suspensionStiffness: clampNum(
+      src.suspensionStiffness ?? prev.suspensionStiffness,
+      0.5,
+      1.8,
+      1.0
+    ),
+    gearRatio: clampNum(src.gearRatio ?? prev.gearRatio, 0.75, 1.3, 1.0),
+    fogLights: Boolean(src.fogLights ?? prev.fogLights ?? false),
+  };
+}
+
 function getDefaultSpawnForMap(mapId: MapId): { x: number; y: number; z: number } {
   if (mapId === 'circuit') return { x: 0, y: 0.04, z: -25 };
   if (mapId === 'drag') return { x: 0, y: 0.04, z: -12 };
@@ -213,8 +321,8 @@ function sanitizeDriftRings(rawRings: unknown, fallbackScore: number): number {
 
 function buildRaceResults(room: RoomState): RaceEndedResultItem[] {
   const entries: RaceEndedResultItem[] = Array.from(room.players.values()).map((p) => {
-    const color =
-      typeof p.carConfig?.color === 'string' && p.carConfig.color ? p.carConfig.color : '#d62828';
+    const rawColor = p.carConfig?.primaryColor ?? p.carConfig?.color;
+    const color = typeof rawColor === 'string' && rawColor ? rawColor : '#d62828';
     const finished = Boolean(p.finished);
     const finishTimeMs =
       finished && typeof p.finishTimeMs === 'number' ? p.finishTimeMs : null;
@@ -556,10 +664,7 @@ async function startServer(): Promise<void> {
         checkpointsPassed: 0,
         driftScore: 0,
         driftRings: 0,
-        carConfig:
-          payload.carConfig && typeof payload.carConfig === 'object'
-            ? (payload.carConfig as Record<string, unknown>)
-            : { color: '#d62828' },
+        carConfig: sanitizeCarConfig(payload.carConfig),
       };
 
       room.players.set(socket.id, playerData);
@@ -820,7 +925,7 @@ async function startServer(): Promise<void> {
       const player = room?.players.get(socket.id);
       if (!player) return;
 
-      player.carConfig = { ...player.carConfig, ...carConfig };
+      player.carConfig = sanitizeCarConfig(carConfig, player.carConfig);
       socket.to(roomId).emit('player_car_updated', {
         id: socket.id,
         carConfig: player.carConfig,
