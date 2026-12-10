@@ -63,6 +63,7 @@ const LEADERBOARD_INTERVAL_MS = 250;
 // Điều kiện cán vạch đích: tối thiểu 3 giây kể từ lúc xuất phát và đã qua >= 1 checkpoint trung gian
 const MIN_RACE_TIME_BEFORE_FINISH_MS = 3000;
 const FINISH_REQUEST_RETRY_MS = 1000;
+const SPECTATE_SWITCH_DELAY_MS = 500;
 const CHECKPOINT_COUNT = 3;
 const CHECKPOINT_WINDOW = 0.03;
 // Bỏ qua các bước nhảy tiến độ bất thường trong 1 frame (lỗi nhận diện u)
@@ -132,6 +133,7 @@ export class GameEngine {
   private pendingFinishTimeMs: number | null = null;
   private lastFinishRequestMs = 0;
   private finishAckPending = false;
+  private finishedAtPerfMs: number | null = null;
   private finishViewCenter: THREE.Vector3 | null = null;
   private finalRaceResults: LeaderboardEntry[] | null = null;
   private raceEndCountdownTimer: number | null = null;
@@ -320,9 +322,9 @@ export class GameEngine {
         if (this.spectateTargetId === playerId) {
           if (this.raceLapState.finished && !this.raceEnded) {
             const nextIds = this.getActiveSpectateIds();
-            this.setSpectateTarget(nextIds[0] || null);
+            this.applySpectateTarget(nextIds[0] || null);
           } else {
-            this.setSpectateTarget(null);
+            this.applySpectateTarget(null);
           }
         }
         this.callbacks.onToast?.(`${playerName} đã rời phòng`, 'leave');
@@ -364,7 +366,7 @@ export class GameEngine {
         // Chỉ khi chính mình đang xem POV đúng người này (đã về đích trước đó) mới chuyển mục tiêu
         if (this.spectateTargetId === playerId) {
           const nextIds = this.getActiveSpectateIds();
-          this.setSpectateTarget(nextIds[0] || null);
+          this.applySpectateTarget(nextIds[0] || null);
         }
         this.syncLeaderboardAndSpectate();
       },
@@ -549,6 +551,7 @@ export class GameEngine {
     this.lastFinishRequestMs = 0;
     this.finishAckPending = false;
     this.finishViewCenter = null;
+    this.finishedAtPerfMs = null;
   }
 
   private stopRaceEndCountdown(): void {
@@ -705,6 +708,7 @@ export class GameEngine {
     this.lastFinishRequestMs = 0;
     this.finishAckPending = false;
     this.finishViewCenter = null;
+    this.finishedAtPerfMs = null;
     lap.totalProgress = 0;
     lap.prevU = info.u;
     lap.startTimeMs = performance.now();
@@ -744,6 +748,7 @@ export class GameEngine {
   /** Chỉ cho phép xét cán vạch đích khi đang RACING, đã >= 3 giây, và đã qua >= 1 checkpoint. */
   private canCheckFinish(): boolean {
     const lap = this.raceLapState;
+    if (this.roomInfo?.mode !== 'RACE') return false;
     if (this.raceStatus !== 'RACING' || this.phase !== 'racing') return false;
     if (!lap.active || lap.finished || this.raceEnded) return false;
     if (lap.startTimeMs === null) return false;
@@ -754,7 +759,8 @@ export class GameEngine {
 
   /** Ở chế độ đua, chỉ được xem POV khi chính mình đã về đích. */
   private isSpectateAllowed(): boolean {
-    if (this.roomInfo?.mode !== 'RACE') return true;
+    // Lái tự do: không có Spectate POV
+    if (this.roomInfo?.mode !== 'RACE') return false;
     return this.raceLapState.finished && !this.raceEnded;
   }
 
@@ -781,12 +787,14 @@ export class GameEngine {
     if (this.roomInfo?.mode !== 'RACE' || this.raceStatus !== 'RACING') return;
 
     lap.finished = true;
+    this.finishedAtPerfMs = performance.now();
     lap.totalProgress = lap.targetProgress;
     lap.finishTimeMs = finishTimeMs ?? this.pendingFinishTimeMs;
     this.finishViewCenter = this.carCtrl.car.position.clone();
 
     this.carCtrl.car.visible = false;
     this.inputManager.clearInputs();
+    this.inputManager.resetSteer();
     this.inputManager.releasePointerLock();
     this.sound.stopDrivingSounds();
     this.sound.playFinishBell();
@@ -824,9 +832,9 @@ export class GameEngine {
       }
       // Chuyển camera sang góc nhìn POV buồng lái (mode 2) khi sang chế độ khán giả
       this.inputManager.setCameraMode(2);
-      this.setSpectateTarget(activeIds[0]);
+      this.applySpectateTarget(activeIds[0]);
     } else {
-      this.setSpectateTarget(null);
+      this.applySpectateTarget(null);
     }
   }
 
@@ -909,7 +917,7 @@ export class GameEngine {
         rank: 0,
       });
 
-      if (!isMe && (!isRace || !finished)) {
+      if (isRace && !isMe && !finished) {
         targets.push({
           id: p.id,
           name: p.name || 'Racer',
@@ -989,7 +997,7 @@ export class GameEngine {
         this.sun.target.position.copy(targetMesh.position);
       } else {
         const nextIds = this.getActiveSpectateIds();
-        this.setSpectateTarget(nextIds[0] || null);
+        this.applySpectateTarget(nextIds[0] || null);
       }
       this.sound.stopDrivingSounds();
     } else if (this.raceLapState.finished || this.raceEnded) {
@@ -1345,7 +1353,20 @@ export class GameEngine {
     this.inputManager.cycleCameraMode();
   }
 
+  /** Gọi từ UI (SpectateBar / bảng xếp hạng): chặn đổi mục tiêu trong 500ms đầu sau khi về đích. */
   public setSpectateTarget(playerId: string | null): void {
+    if (this.roomInfo?.mode !== 'RACE') return;
+    if (
+      this.raceLapState.finished &&
+      this.finishedAtPerfMs !== null &&
+      performance.now() - this.finishedAtPerfMs < SPECTATE_SWITCH_DELAY_MS
+    ) {
+      return;
+    }
+    this.applySpectateTarget(playerId);
+  }
+
+  private applySpectateTarget(playerId: string | null): void {
     if (playerId !== null && !this.isSpectateAllowed()) return;
 
     if (playerId === null && this.raceLapState.finished && !this.raceEnded) {
@@ -1364,6 +1385,7 @@ export class GameEngine {
 
     if (playerId) {
       this.inputManager.clearInputs();
+      this.inputManager.resetSteer();
       this.inputManager.releasePointerLock();
       this.socketService.setRemoteNameplateVisible(
         playerId,

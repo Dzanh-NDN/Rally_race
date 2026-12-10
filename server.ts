@@ -611,9 +611,11 @@ async function startServer(): Promise<void> {
       if (!roomId) return;
       const room = rooms.get(roomId);
       if (!room) return;
+      // Lái tự do: bỏ qua hoàn toàn, không đánh dấu hoàn thành, không phát sự kiện nào
+      if (room.mode !== 'RACE') return;
       const player = room.players.get(socket.id);
       if (!player) return;
-      if (room.mode !== 'RACE' || room.status !== 'RACING' || room.raceEnded) return;
+      if (room.status !== 'RACING' || room.raceEnded) return;
       if (player.finished) return;
 
       const nowMs = Date.now();

@@ -6,6 +6,8 @@ const SWITCH_DELAY_MS = 500;
 
 export interface SpectateBarProps {
   visible: boolean;
+  /** Chỉ chế độ đua (RACE) mới có Spectate; FREE_ROAM không bao giờ render. */
+  isRaceMode: boolean;
   targets: SpectateTarget[];
   activeTargetId: string | null;
   raceFinished: boolean;
@@ -19,6 +21,7 @@ export interface SpectateBarProps {
 
 export const SpectateBar: React.FC<SpectateBarProps> = ({
   visible,
+  isRaceMode,
   targets,
   activeTargetId,
   raceFinished,
@@ -32,7 +35,7 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
   const activeIdx = targets.findIndex((t) => t.id === activeTargetId);
   const activeTarget = activeIdx >= 0 ? targets[activeIdx] : null;
   // Hiện ngay khi chính mình đã về đích (kể cả khi không còn ai để xem)
-  const canShow = visible && (!requireFinished || raceFinished);
+  const canShow = isRaceMode && visible && raceFinished && (!requireFinished || raceFinished);
 
   // Mốc thời gian về đích: chỉ cho đổi mục tiêu sau >= 500ms
   const finishedAtRef = useRef<number | null>(null);

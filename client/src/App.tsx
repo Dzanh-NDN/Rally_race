@@ -234,7 +234,8 @@ export function App() {
     isPlayingActive &&
     !garageOpen &&
     !raceEnded &&
-    (!isRaceMode || myRaceFinished);
+    isRaceMode &&
+    myRaceFinished;
 
   return (
     <div className="rally-viewport-root">
@@ -297,7 +298,7 @@ export function App() {
         visible={showHUD}
         isGarageOpen={garageOpen}
         isLobbyOpen={appState === 'LOBBY'}
-        isSpectating={activeSpectateId !== null || myRaceFinished || raceEnded}
+        isSpectating={isRaceMode && (activeSpectateId !== null || myRaceFinished || raceEnded)}
         telemetry={telemetry}
         controlMode={settings.controlMode}
         transmissionMode={settings.transmissionMode}
@@ -317,11 +318,14 @@ export function App() {
         entries={leaderboard}
         activeSpectateId={activeSpectateId}
         onToggleCollapse={() => setLeaderboardCollapsed((c) => !c)}
-        onSelectSpectate={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
+        onSelectSpectate={(playerId) => {
+          if (isRaceMode) engineRef.current?.setSpectateTarget(playerId);
+        }}
       />
 
       <SpectateBar
         visible={showSpectateBar}
+        isRaceMode={isRaceMode}
         targets={spectateTargets}
         activeTargetId={activeSpectateId}
         raceFinished={myRaceFinished}
