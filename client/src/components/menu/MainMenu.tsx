@@ -1,14 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Crown,
   Flag,
   Gauge,
   KeyRound,
   MapPin,
+  Moon,
   Mountain,
   RefreshCw,
   Settings,
   Users,
+  Wrench,
+  Zap,
 } from 'lucide-react';
 import {
   LobbyRoomSummary,
@@ -44,6 +49,8 @@ function sanitizeRoomId(rawRoom: string): string {
 function renderMapIcon(mapId: MapId) {
   if (mapId === 'circuit') return <Flag size={14} />;
   if (mapId === 'drag') return <Gauge size={14} />;
+  if (mapId === 'mulsanne') return <Zap size={14} />;
+  if (mapId === 'night_city') return <Moon size={14} />;
   return <Mountain size={14} />;
 }
 
@@ -58,7 +65,10 @@ export interface MainMenuProps {
     mode: RoomMode;
     mapId?: MapId;
   }) => void;
+  onOpenGarage: () => void;
   onOpenSettings: () => void;
+  carPrimaryColor?: string;
+  carSecondaryColor?: string;
 }
 
 export const MainMenu: React.FC<MainMenuProps> = ({
@@ -66,7 +76,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   isLoading,
   errorMessage,
   onSubmit,
+  onOpenGarage,
   onOpenSettings,
+  carPrimaryColor = '#d62828',
+  carSecondaryColor = '#1e2228',
 }) => {
   const [playerName, setPlayerName] = useState<string>(() => loadPlayerName());
   const [createRoomId, setCreateRoomId] = useState<string>('');
@@ -78,11 +91,39 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [localError, setLocalError] = useState<string>('');
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const mapViewportRef = useRef<HTMLDivElement>(null);
+  const mapCardRefs = useRef<Partial<Record<MapId, HTMLLabelElement | null>>>({});
   const refreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setLocalError(errorMessage);
   }, [errorMessage]);
+
+  useEffect(() => {
+    if (!isOpen || actionType !== 'create') return;
+    const cardEl = mapCardRefs.current[selectedMapId];
+    if (cardEl) {
+      cardEl.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      });
+    }
+  }, [selectedMapId, isOpen, actionType]);
+
+  useEffect(() => {
+    if (!isOpen || actionType !== 'create') return;
+    const viewport = mapViewportRef.current;
+    if (!viewport) return;
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        viewport.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    };
+    viewport.addEventListener('wheel', onWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', onWheel);
+  }, [isOpen, actionType]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -108,6 +149,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
   const isCreate = actionType === 'create';
   const displayedError = localError || errorMessage;
+  const selectedMapIndex = Math.max(
+    0,
+    MAP_CATALOG.findIndex((m) => m.id === selectedMapId)
+  );
+
+  const handleStepMap = (delta: -1 | 1) => {
+    const nextIndex = (selectedMapIndex + delta + MAP_CATALOG.length) % MAP_CATALOG.length;
+    setSelectedMapId(MAP_CATALOG[nextIndex].id);
+  };
 
   const preparePlayerName = (): string => {
     const finalName = sanitizePlayerName(playerName);
@@ -340,29 +390,80 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </div>
 
             <div className="login-field">
-              <label>Chọn bản đồ</label>
-              <div className="map-grid">
+              <div className="map-field-header">
+                <label>Chọn bản đồ</label>
+                <span className="map-counter-label tabular-nums">
+                  {selectedMapIndex + 1} / {MAP_CATALOG.length}
+                </span>
+              </div>
+              <div className="map-carousel">
+                <button
+                  type="button"
+                  className="map-carousel-btn"
+                  onClick={() => handleStepMap(-1)}
+                  aria-label="Bản đồ trước"
+                  title="Bản đồ trước"
+                >
+                  <ChevronLeft size={16} />
+                </button>
+
+                <div
+                  ref={mapViewportRef}
+                  className="map-carousel-viewport"
+                >
+                  <div className="map-carousel-track">
+                    {MAP_CATALOG.map((mapItem) => {
+                      const isActive = selectedMapId === mapItem.id;
+                      return (
+                        <label
+                          key={mapItem.id}
+                          ref={(node) => {
+                            mapCardRefs.current[mapItem.id] = node;
+                          }}
+                          className={`map-card ${isActive ? 'active' : ''}`}
+                        >
+                          <input
+                            type="radio"
+                            name="roomMap"
+                            value={mapItem.id}
+                            checked={isActive}
+                            onChange={() => setSelectedMapId(mapItem.id)}
+                          />
+                          <div className="map-card-head">
+                            <span className="map-card-icon">{renderMapIcon(mapItem.id)}</span>
+                            <span className="map-card-tag">{mapItem.tag}</span>
+                          </div>
+                          <div className="map-card-title">{mapItem.name}</div>
+                          <div className="map-card-desc">{mapItem.shortDesc}</div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="map-carousel-btn"
+                  onClick={() => handleStepMap(1)}
+                  aria-label="Bản đồ tiếp theo"
+                  title="Bản đồ tiếp theo"
+                >
+                  <ChevronRight size={16} />
+                </button>
+              </div>
+
+              <div className="map-carousel-steps" aria-label="Điều hướng nhanh bản đồ">
                 {MAP_CATALOG.map((mapItem) => {
                   const isActive = selectedMapId === mapItem.id;
                   return (
-                    <label
+                    <button
                       key={mapItem.id}
-                      className={`map-card ${isActive ? 'active' : ''}`}
-                    >
-                      <input
-                        type="radio"
-                        name="roomMap"
-                        value={mapItem.id}
-                        checked={isActive}
-                        onChange={() => setSelectedMapId(mapItem.id)}
-                      />
-                      <div className="map-card-head">
-                        <span className="map-card-icon">{renderMapIcon(mapItem.id)}</span>
-                        <span className="map-card-tag">{mapItem.tag}</span>
-                      </div>
-                      <div className="map-card-title">{mapItem.name}</div>
-                      <div className="map-card-desc">{mapItem.shortDesc}</div>
-                    </label>
+                      type="button"
+                      className={`map-step-bar ${isActive ? 'active' : ''}`}
+                      onClick={() => setSelectedMapId(mapItem.id)}
+                      aria-label={`Chọn ${mapItem.name}`}
+                      title={mapItem.name}
+                    />
                   );
                 })}
               </div>
@@ -416,17 +517,38 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         )}
 
         <div className="login-footer-actions login-footer-split">
-          <button
-            type="button"
-            className="login-settings-btn compact"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenSettings();
-            }}
-          >
-            <Settings size={15} />
-            <span>Cài đặt</span>
-          </button>
+          <div className="login-footer-left-btns">
+            <button
+              type="button"
+              className="login-garage-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenGarage();
+              }}
+            >
+              <Wrench size={15} />
+              <span>GARAGE</span>
+              <span
+                className="garage-btn-swatch"
+                style={{
+                  background: `linear-gradient(135deg, ${carPrimaryColor} 55%, ${carSecondaryColor} 55%)`,
+                }}
+                aria-hidden="true"
+              />
+            </button>
+
+            <button
+              type="button"
+              className="login-settings-btn compact"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenSettings();
+              }}
+            >
+              <Settings size={15} />
+              <span>Cài đặt</span>
+            </button>
+          </div>
 
           <form className="quick-join-form" onSubmit={handleQuickJoinSubmit} noValidate>
             <KeyRound size={14} className="quick-join-icon" />

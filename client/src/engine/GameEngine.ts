@@ -10,6 +10,7 @@ import {
   KeyBindings,
   LeaderboardEntry,
   MapId,
+  getMapLabel,
   normalizeMapId,
   RaceEndReason,
   RoomInfo,
@@ -19,7 +20,11 @@ import {
   ToastType,
   TransmissionMode,
 } from '../types/game.types';
-import { loadGarageConfig, saveGarageConfig } from '../services/storageService';
+import {
+  loadGarageConfig,
+  normalizeCarTuningConfig,
+  saveGarageConfig,
+} from '../services/storageService';
 import { SocketService } from '../services/socketService';
 import { AutopilotAI } from './AutopilotAI';
 import { CameraController, SpectateContext } from './CameraController';
@@ -150,6 +155,7 @@ export class GameEngine {
   private destroyed = false;
   private lastTelemetryTime = 0;
   private lastLeaderboardTime = 0;
+  private carConfigSyncTimer: number | null = null;
   private latestTelemetry: TelemetryData;
   private resizeObserver: ResizeObserver | null = null;
 
@@ -196,7 +202,7 @@ export class GameEngine {
     this.scene.add(this.sun, this.sun.target);
 
     this.world = createWorld(this.scene, this.currentMapId);
-    this.applyMapAtmosphere(this.currentMapId);
+    this.applyMapAtmosphere();
     this.carCtrl = createCar(this.scene, this.world);
     this.sound = new SoundSynth();
     this.clock = new THREE.Clock();
@@ -541,49 +547,27 @@ export class GameEngine {
     this.renderer.setSize(width, height);
   };
 
-  private applyMapAtmosphere(mapId: MapId): void {
-    if (mapId === 'circuit') {
-      const sky = 0xcfe3f5;
-      this.scene.background = new THREE.Color(sky);
-      this.scene.fog = new THREE.FogExp2(sky, 0.0018);
-      this.camera.far = 900;
-      this.hemiLight.color.setHex(0xe8f4ff);
-      this.hemiLight.groundColor.setHex(0x3b6a3c);
-      this.hemiLight.intensity = 0.72;
-      this.sun.color.setHex(0xfff8e6);
-      this.sun.intensity = 1.15;
-    } else if (mapId === 'drag') {
-      const sky = 0xe8d7be;
-      this.scene.background = new THREE.Color(sky);
-      this.scene.fog = new THREE.FogExp2(sky, 0.00052);
-      this.camera.far = 1800;
-      this.hemiLight.color.setHex(0xfff3de);
-      this.hemiLight.groundColor.setHex(0x9b7e56);
-      this.hemiLight.intensity = 0.72;
-      this.sun.color.setHex(0xfff4d8);
-      this.sun.intensity = 1.15;
-    } else {
-      this.scene.background = new THREE.Color(FOG_COLOR);
-      this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0046);
-      this.camera.far = 650;
-      this.hemiLight.color.setHex(0xdaf0ff);
-      this.hemiLight.groundColor.setHex(0x4b6b38);
-      this.hemiLight.intensity = 0.65;
-      this.sun.color.setHex(0xfff1d0);
-      this.sun.intensity = 1.05;
-    }
+  private applyMapAtmosphere(): void {
+    const atmo = this.world.atmosphere;
+    this.scene.background = new THREE.Color(atmo.skyColor);
+    this.scene.fog = new THREE.FogExp2(atmo.fogConfig.color, atmo.fogConfig.density);
+    this.camera.far = atmo.cameraFar;
+    this.hemiLight.color.setHex(atmo.hemiSkyColor);
+    this.hemiLight.groundColor.setHex(atmo.hemiGroundColor);
+    this.hemiLight.intensity = atmo.ambientIntensity;
+    this.sun.color.setHex(atmo.sunColor);
+    this.sun.intensity = atmo.sunIntensity;
     this.camera.updateProjectionMatrix();
   }
 
   private rebuildWorld(mapId: MapId): void {
     const nextMapId = normalizeMapId(mapId);
-    this.world.dispose();
-    this.world = createWorld(this.scene, nextMapId);
+    this.world = createWorld(this.scene, nextMapId, this.world);
     this.currentMapId = nextMapId;
     this.carCtrl.setWorld(this.world);
     this.remotePlayerManager.setWorld(this.world);
     this.driftRingManager.attachWorld(this.scene, this.world);
-    this.applyMapAtmosphere(nextMapId);
+    this.applyMapAtmosphere();
   }
 
   private setPhase(nextPhase: ScreenPhase): void {
@@ -687,6 +671,8 @@ export class GameEngine {
 
   private startCountdown(seconds = 3): void {
     this.stopCountdown();
+    this.setGarageOpen(false, false);
+    this.setSettingsOpen(false, false);
     this.setPhase('countdown');
     let remain = Math.max(1, Math.round(seconds));
 
@@ -806,7 +792,7 @@ export class GameEngine {
     this.sound.playFinishBell();
     this.callbacks.onToast?.(
       this.world.isOpenTrack
-        ? '🏁 Bạn đã cán đích đường đua thẳng 3000m!'
+        ? `🏁 Bạn đã cán đích ${getMapLabel(this.currentMapId)}!`
         : '🏁 Bạn đã hoàn thành vòng đua!',
       'host'
     );
@@ -1201,7 +1187,10 @@ export class GameEngine {
   }
 
   public setGarageOpen(open: boolean, requestLock = true): void {
-    if ((this.phase !== 'racing' || this.raceLapState.finished || this.raceEnded) && open) return;
+    if (open) {
+      if (this.phase === 'countdown') return;
+      if (this.phase === 'racing' && (this.raceLapState.finished || this.raceEnded)) return;
+    }
     if (this.garageOpen === open) return;
     this.garageOpen = open;
     this.clock.getDelta();
@@ -1211,11 +1200,23 @@ export class GameEngine {
       this.cameraController.setOrbitAngle(this.carCtrl.car.rotation.y + 0.75);
       this.sound.stopDrivingSounds();
     } else {
-      this.cameraController.updateFollowCamera(true, 0, this.carCtrl.state, null, 0);
+      if (this.phase === 'racing') {
+        this.cameraController.updateFollowCamera(true, 0, this.carCtrl.state, null, 0);
+      }
+      if (this.carConfigSyncTimer !== null) {
+        window.clearTimeout(this.carConfigSyncTimer);
+        this.carConfigSyncTimer = null;
+      }
       if (this.socketService.isConnected()) {
         this.socketService.sendCarConfig({ ...this.currentTuning });
       }
-      if (requestLock) {
+      if (
+        requestLock &&
+        this.phase === 'racing' &&
+        !this.raceLapState.finished &&
+        !this.raceEnded &&
+        !this.cameraController.getSpectateTargetId()
+      ) {
         this.inputManager.requestPointerLockIfMouse();
       }
     }
@@ -1244,21 +1245,41 @@ export class GameEngine {
     this.callbacks.onSettingsOpenChange?.(open);
   }
 
+  private scheduleCarConfigSync(immediate = false): void {
+    if (!this.socketService.isConnected()) return;
+    if (this.carConfigSyncTimer !== null) {
+      window.clearTimeout(this.carConfigSyncTimer);
+      this.carConfigSyncTimer = null;
+    }
+    if (immediate) {
+      this.socketService.sendCarConfig({ ...this.currentTuning });
+      return;
+    }
+    this.carConfigSyncTimer = window.setTimeout(() => {
+      this.carConfigSyncTimer = null;
+      if (!this.destroyed && this.socketService.isConnected()) {
+        this.socketService.sendCarConfig({ ...this.currentTuning });
+      }
+    }, 65);
+  }
+
   public getTuning(): CarTuningConfig {
     return { ...this.currentTuning };
   }
 
   public updateTuning(partial: Partial<CarTuningConfig>): CarTuningConfig {
-    this.currentTuning = { ...this.currentTuning, ...partial };
+    this.currentTuning = normalizeCarTuningConfig({ ...this.currentTuning, ...partial }, false);
     this.carCtrl.applyTuning(this.currentTuning);
     saveGarageConfig(this.currentTuning);
+    this.scheduleCarConfigSync(false);
     return { ...this.currentTuning };
   }
 
   public resetTuning(defaults: CarTuningConfig): CarTuningConfig {
-    this.currentTuning = { ...defaults };
+    this.currentTuning = normalizeCarTuningConfig(defaults, false);
     this.carCtrl.applyTuning(this.currentTuning);
     saveGarageConfig(this.currentTuning);
+    this.scheduleCarConfigSync(true);
     return { ...this.currentTuning };
   }
 
@@ -1402,6 +1423,10 @@ export class GameEngine {
     this.destroyed = true;
     this.stopCountdown();
     this.stopRaceEndCountdown();
+    if (this.carConfigSyncTimer !== null) {
+      window.clearTimeout(this.carConfigSyncTimer);
+      this.carConfigSyncTimer = null;
+    }
     this.stopLoop();
     this.resizeObserver?.disconnect();
     window.removeEventListener('pointerdown', this.unlockAudioOnce);

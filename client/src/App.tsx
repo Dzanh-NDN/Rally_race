@@ -17,11 +17,13 @@ import {
   TransmissionMode,
 } from './types/game.types';
 import {
+  createRandomCarTuning,
   DEFAULT_SETTINGS,
   DEFAULT_TUNING,
   loadAllGameSettings,
   loadGarageConfig,
   resetKeyBindings,
+  saveGarageConfig,
   saveKeyBindings,
 } from './services/storageService';
 import {
@@ -253,14 +255,51 @@ export function App() {
     }
   };
 
+  const handleOpenGarage = () => {
+    if (engineRef.current) {
+      engineRef.current.setGarageOpen(true);
+    } else {
+      setGarageOpen(true);
+    }
+  };
+
+  const handleCloseGarage = () => {
+    if (engineRef.current) {
+      engineRef.current.setGarageOpen(false);
+    } else {
+      setGarageOpen(false);
+    }
+  };
+
   const handleUpdateTuning = (partial: Partial<CarTuningConfig>) => {
-    if (!engineRef.current) return;
-    setTuning(engineRef.current.updateTuning(partial));
+    if (engineRef.current) {
+      setTuning(engineRef.current.updateTuning(partial));
+    } else {
+      setTuning((prev) => {
+        const next = { ...prev, ...partial };
+        saveGarageConfig(next);
+        return next;
+      });
+    }
+  };
+
+  const handleRandomizeTuning = () => {
+    const randomized = createRandomCarTuning(tuning);
+    if (engineRef.current) {
+      setTuning(engineRef.current.updateTuning(randomized));
+    } else {
+      saveGarageConfig(randomized);
+      setTuning(randomized);
+    }
   };
 
   const handleResetTuning = () => {
-    if (!engineRef.current) return;
-    setTuning(engineRef.current.resetTuning(DEFAULT_TUNING));
+    if (engineRef.current) {
+      setTuning(engineRef.current.resetTuning(DEFAULT_TUNING));
+    } else {
+      saveGarageConfig(DEFAULT_TUNING);
+      setTuning({ ...DEFAULT_TUNING });
+    }
   };
 
   const handleUpdateAdmin = (partial: Partial<AdminState>) => {
@@ -320,13 +359,17 @@ export function App() {
         isLoading={joinLoading}
         errorMessage={joinError}
         onSubmit={handleJoinSubmit}
+        onOpenGarage={handleOpenGarage}
         onOpenSettings={handleOpenSettings}
+        carPrimaryColor={tuning.primaryColor}
+        carSecondaryColor={tuning.secondaryColor}
       />
 
       <LobbyModal
         isOpen={appState === 'LOBBY'}
         roomInfo={roomInfo}
         onStartRace={() => engineRef.current?.startRace()}
+        onOpenGarage={handleOpenGarage}
         onLeaveRoom={() => engineRef.current?.leaveRoom()}
       />
 
@@ -426,8 +469,9 @@ export function App() {
         isOpen={garageOpen}
         tuning={tuning}
         onUpdateTuning={handleUpdateTuning}
+        onRandomizeTuning={handleRandomizeTuning}
         onResetTuning={handleResetTuning}
-        onClose={() => engineRef.current?.setGarageOpen(false)}
+        onClose={handleCloseGarage}
       />
 
       <SettingsModal

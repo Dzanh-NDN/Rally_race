@@ -12,8 +12,8 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS_PER_ROOM = 5;
-type MapId = 'mountain' | 'circuit' | 'drag';
-const VALID_MAP_IDS = new Set<MapId>(['mountain', 'circuit', 'drag']);
+type MapId = 'mountain' | 'circuit' | 'drag' | 'mulsanne' | 'night_city';
+const VALID_MAP_IDS = new Set<MapId>(['mountain', 'circuit', 'drag', 'mulsanne', 'night_city']);
 const DEFAULT_MAP_ID: MapId = 'mountain';
 const ADMIN_KEY = process.env.ADMIN_KEY || 'rallyadmin2026';
 const ADMIN_MAX_FAILED_ATTEMPTS = 5;
@@ -124,6 +124,7 @@ function sanitizeMapId(rawMap: unknown): MapId {
     .replace(/[^a-z0-9_-]/g, '')
     .slice(0, 32);
   if (cleaned === 'mountain_pass') return 'mountain';
+  if (cleaned === 'nightcity') return 'night_city';
   if (VALID_MAP_IDS.has(cleaned as MapId)) {
     return cleaned as MapId;
   }
@@ -241,6 +242,8 @@ function sanitizeCarConfig(
 function getDefaultSpawnForMap(mapId: MapId): { x: number; y: number; z: number } {
   if (mapId === 'circuit') return { x: 0, y: 0.04, z: -25 };
   if (mapId === 'drag') return { x: 0, y: 0.04, z: -12 };
+  if (mapId === 'mulsanne') return { x: 0, y: 0.04, z: -16 };
+  if (mapId === 'night_city') return { x: 0, y: 0.04, z: -14 };
   return { x: 0, y: 0.04, z: -40 };
 }
 

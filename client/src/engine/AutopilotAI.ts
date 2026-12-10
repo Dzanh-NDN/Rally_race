@@ -42,6 +42,8 @@ const CRUISE_SPEED: Record<string, number> = {
   mountain: 34,
   circuit: 58,
   drag: 95,
+  mulsanne: 86,
+  night_city: 52,
 };
 
 const AUTOPILOT_CANCEL_ACTIONS: KeyAction[] = [

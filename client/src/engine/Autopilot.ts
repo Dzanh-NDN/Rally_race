@@ -39,6 +39,8 @@ const CRUISE_SPEED: Record<string, number> = {
   mountain: 34, // ~122 km/h
   circuit: 58, // ~209 km/h
   drag: 95, // hết ga
+  mulsanne: 86, // tốc độ cao đoạn thẳng Le Mans
+  night_city: 52, // tốc độ đô thị ban đêm
 };
 
 function wrapAngle(a: number): number {

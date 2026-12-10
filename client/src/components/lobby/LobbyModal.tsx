@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Wrench } from 'lucide-react';
 import { RoomInfo, getMapLabel } from '../../types/game.types';
 
 export interface LobbyModalProps {
   isOpen: boolean;
   roomInfo: RoomInfo | null;
   onStartRace: () => void;
+  onOpenGarage: () => void;
   onLeaveRoom: () => void;
 }
 
@@ -13,6 +14,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   isOpen,
   roomInfo,
   onStartRace,
+  onOpenGarage,
   onLeaveRoom,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -90,12 +92,16 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
           {players.map((p, idx) => {
             const isHost = p.id === roomInfo.hostId;
             const isMe = p.id === roomInfo.myId;
+            const primary = p.carConfig?.primaryColor || p.carConfig?.color || '#d62828';
+            const secondary = p.carConfig?.secondaryColor || primary;
             return (
               <li key={p.id} className={`lobby-player-item ${isMe ? 'me' : ''}`}>
                 <div className="lobby-player-left">
                   <span
                     className="lobby-car-dot"
-                    style={{ background: p.carConfig?.color || '#d62828' }}
+                    style={{
+                      background: `linear-gradient(135deg, ${primary} 55%, ${secondary} 55%)`,
+                    }}
                   />
                   <span className="tabular-nums">
                     {idx + 1}. {p.name || 'Racer'}
@@ -120,6 +126,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
         <div className="lobby-actions">
           <button type="button" className="lobby-leave-btn" onClick={onLeaveRoom}>
             Rời phòng
+          </button>
+          <button type="button" className="lobby-garage-btn" onClick={onOpenGarage}>
+            <Wrench size={15} />
+            <span>GARAGE</span>
           </button>
           {amHost && (
             <button type="button" className="lobby-start-btn" onClick={onStartRace}>

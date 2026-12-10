@@ -8,7 +8,7 @@ export type CameraMode = 0 | 1 | 2;
 export type RoomAction = 'join' | 'create';
 export type ToastType = 'join' | 'leave' | 'host';
 export type RaceEndReason = 'timeout' | 'all_finished';
-export type MapId = 'mountain' | 'circuit' | 'drag';
+export type MapId = 'mountain' | 'circuit' | 'drag' | 'mulsanne' | 'night_city';
 
 export interface MapDefinition {
   id: MapId;
@@ -36,6 +36,18 @@ export const MAP_CATALOG: MapDefinition[] = [
     shortDesc: 'Đường thẳng 3000m, 5 xe xếp ngang, cột mốc 500m & giảm tốc.',
     tag: '3000m Drag',
   },
+  {
+    id: 'mulsanne',
+    name: 'Đường Đua Mulsanne',
+    shortDesc: 'Đoạn thẳng tốc độ ~2750m xen kẽ 2 khúc cua Chicane gắt & bảng phanh.',
+    tag: 'Le Mans 2.75km',
+  },
+  {
+    id: 'night_city',
+    name: 'Đêm Thành Phố',
+    shortDesc: 'Đường phố đêm thẳng tắp, ngã tư 90° chốt rào sáng đèn & cao ốc.',
+    tag: 'Night City',
+  },
 ];
 
 export const MAP_LABELS: Record<string, string> = {
@@ -43,12 +55,16 @@ export const MAP_LABELS: Record<string, string> = {
   mountain_pass: 'Đường Đèo Núi',
   circuit: 'Trường Đua Phẳng',
   drag: 'Đường Đua Thẳng 3000m',
+  mulsanne: 'Đường Đua Mulsanne',
+  night_city: 'Đêm Thành Phố',
 };
 
 export function normalizeMapId(raw?: string | null): MapId {
   const val = String(raw || '').trim().toLowerCase();
   if (val === 'circuit') return 'circuit';
   if (val === 'drag') return 'drag';
+  if (val === 'mulsanne') return 'mulsanne';
+  if (val === 'night_city' || val === 'nightcity') return 'night_city';
   return 'mountain';
 }
 
