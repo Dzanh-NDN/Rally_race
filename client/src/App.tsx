@@ -235,7 +235,6 @@ export function App() {
     !garageOpen &&
     !raceEnded &&
     (!isRaceMode || myRaceFinished);
-  const showWaitingResults = showSpectateBar && isRaceMode && spectateTargets.length === 0;
 
   return (
     <div className="rally-viewport-root">
@@ -333,28 +332,6 @@ export function App() {
         onCycleCamera={() => engineRef.current?.cycleCamera()}
         onSelectTarget={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
       />
-
-      {showWaitingResults && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: 'fixed',
-            left: '50%',
-            bottom: 96,
-            transform: 'translateX(-50%)',
-            zIndex: 60,
-            padding: '8px 18px',
-            borderRadius: 999,
-            background: 'rgba(0,0,0,0.65)',
-            color: '#fff',
-            fontSize: 14,
-            pointerEvents: 'none',
-          }}
-        >
-          Đang chờ tổng kết kết quả...
-        </div>
-      )}
 
       <GarageModal
         isOpen={garageOpen}

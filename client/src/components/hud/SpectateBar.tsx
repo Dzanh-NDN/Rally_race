@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Camera, ChevronLeft, ChevronRight, Eye, RotateCcw } from 'lucide-react';
 import { SpectateTarget } from '../../types/game.types';
+
+const SWITCH_DELAY_MS = 500;
 
 export interface SpectateBarProps {
   visible: boolean;
@@ -29,29 +31,40 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
 }) => {
   const activeIdx = targets.findIndex((t) => t.id === activeTargetId);
   const activeTarget = activeIdx >= 0 ? targets[activeIdx] : null;
-  // Chỉ hiển thị khi còn người chưa về đích và (ở chế độ đua) chính mình đã về đích
-  const canShow = visible && targets.length > 0 && (!requireFinished || raceFinished);
+  // Hiện ngay khi chính mình đã về đích (kể cả khi không còn ai để xem)
+  const canShow = visible && (!requireFinished || raceFinished);
+
+  // Mốc thời gian về đích: chỉ cho đổi mục tiêu sau >= 500ms
+  const finishedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    finishedAtRef.current = raceFinished ? Date.now() : null;
+  }, [raceFinished]);
+
+  const switchAllowed = useCallback(() => {
+    const at = finishedAtRef.current;
+    return at === null || Date.now() - at >= SWITCH_DELAY_MS;
+  }, []);
 
   const handlePrev = useCallback(() => {
-    if (targets.length === 0) return;
+    if (targets.length === 0 || !switchAllowed()) return;
     if (activeIdx <= 0) {
       onSelectTarget(targets[targets.length - 1].id);
     } else {
       onSelectTarget(targets[activeIdx - 1].id);
     }
-  }, [activeIdx, onSelectTarget, targets]);
+  }, [activeIdx, onSelectTarget, switchAllowed, targets]);
 
   const handleNext = useCallback(() => {
-    if (targets.length === 0) return;
+    if (targets.length === 0 || !switchAllowed()) return;
     if (activeIdx < 0 || activeIdx >= targets.length - 1) {
       onSelectTarget(targets[0].id);
     } else {
       onSelectTarget(targets[activeIdx + 1].id);
     }
-  }, [activeIdx, onSelectTarget, targets]);
+  }, [activeIdx, onSelectTarget, switchAllowed, targets]);
 
   useEffect(() => {
-    if (!canShow || hotkeysDisabled) return;
+    if (!canShow || hotkeysDisabled || targets.length === 0) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -66,10 +79,11 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
         return;
       }
 
-      if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'BracketLeft') {
+      // Không dùng A/D để tránh trùng phím lái xe
+      if (e.code === 'ArrowLeft' || e.code === 'KeyQ') {
         e.preventDefault();
         handlePrev();
-      } else if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'BracketRight') {
+      } else if (e.code === 'ArrowRight' || e.code === 'KeyE') {
         e.preventDefault();
         handleNext();
       }
@@ -77,10 +91,21 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [canShow, handleNext, handlePrev, hotkeysDisabled]);
+  }, [canShow, handleNext, handlePrev, hotkeysDisabled, targets.length]);
 
   if (!canShow) return null;
-  if (!activeTargetId && !raceFinished) return null;
+
+  const camButton = onCycleCamera && camName && (
+    <button
+      type="button"
+      className="spectate-cam-btn"
+      onClick={onCycleCamera}
+      title="Đổi góc nhìn (Phím V)"
+    >
+      <Camera size={13} />
+      <span>{camName}</span>
+    </button>
+  );
 
   return (
     <div
@@ -89,17 +114,25 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
       aria-label="Thanh theo dõi tay đua"
       onMouseDown={(e) => e.stopPropagation()}
     >
-      {activeTarget ? (
+      {targets.length === 0 ? (
+        <>
+          <div className="spectate-info" role="status" aria-live="polite">
+            <Eye size={14} color="#69f0ae" />
+            <span>Đang chờ tổng kết kết quả...</span>
+          </div>
+          {camButton}
+        </>
+      ) : activeTarget ? (
         <>
           <button
             type="button"
             className="spectate-nav-btn"
             onClick={handlePrev}
-            title="Tay đua trước (Phím A hoặc ←)"
+            title="Tay đua trước (← hoặc Q)"
           >
             <ChevronLeft size={14} />
-            <span>Trước</span>
-            <span className="spectate-key-hint">A/←</span>
+            <span>&lt; Trước</span>
+            <span className="spectate-key-hint">←/Q</span>
           </button>
 
           <div className="spectate-info">
@@ -119,24 +152,14 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
             type="button"
             className="spectate-nav-btn"
             onClick={handleNext}
-            title="Tay đua tiếp theo (Phím D hoặc →)"
+            title="Tay đua tiếp theo (→ hoặc E)"
           >
-            <span className="spectate-key-hint">D/→</span>
-            <span>Sau</span>
+            <span className="spectate-key-hint">E/→</span>
+            <span>Sau &gt;</span>
             <ChevronRight size={14} />
           </button>
 
-          {onCycleCamera && camName && (
-            <button
-              type="button"
-              className="spectate-cam-btn"
-              onClick={onCycleCamera}
-              title="Đổi góc nhìn (Phím V)"
-            >
-              <Camera size={13} />
-              <span>{camName}</span>
-            </button>
-          )}
+          {camButton}
 
           {canReturnToCar && (
             <button
