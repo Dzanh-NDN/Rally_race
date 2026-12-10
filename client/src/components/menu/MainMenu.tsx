@@ -27,6 +27,7 @@ import { requestLobbyRooms, subscribeLobbyRooms } from '../../services/socketSer
 import { loadPlayerName, savePlayerName } from '../../services/storageService';
 
 const MAX_NAME_LENGTH = 15;
+const APP_VERSION_LABEL = 'v2.5 - Night City & Headlights';
 
 function sanitizePlayerName(rawName: string): string {
   const cleaned = String(rawName || '')
@@ -90,6 +91,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [rooms, setRooms] = useState<LobbyRoomSummary[]>([]);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [localError, setLocalError] = useState<string>('');
+
   const nameInputRef = useRef<HTMLInputElement>(null);
   const mapViewportRef = useRef<HTMLDivElement>(null);
   const mapCardRefs = useRef<Partial<Record<MapId, HTMLLabelElement | null>>>({});
@@ -115,12 +117,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     if (!isOpen || actionType !== 'create') return;
     const viewport = mapViewportRef.current;
     if (!viewport) return;
+
     const onWheel = (e: WheelEvent) => {
       if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
         viewport.scrollLeft += e.deltaY;
         e.preventDefault();
       }
     };
+
     viewport.addEventListener('wheel', onWheel, { passive: false });
     return () => viewport.removeEventListener('wheel', onWheel);
   }, [isOpen, actionType]);
@@ -135,6 +139,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     requestLobbyRooms();
 
     const focusTimer = window.setTimeout(() => nameInputRef.current?.focus(), 40);
+
     return () => {
       unsubscribe();
       window.clearTimeout(focusTimer);
@@ -190,6 +195,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
     setLocalError('');
     const finalName = preparePlayerName();
+
     onSubmit({
       action: 'join',
       name: finalName,
@@ -205,6 +211,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     const finalName = preparePlayerName();
     const finalRoom = sanitizeRoomId(createRoomId);
     setCreateRoomId(finalRoom);
+
     onSubmit({
       action: 'create',
       name: finalName,
@@ -221,9 +228,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       setLocalError('Vui lòng nhập mã phòng để vào nhanh.');
       return;
     }
+
     setLocalError('');
     setQuickRoomCode(finalCode);
     const finalName = preparePlayerName();
+
     onSubmit({
       action: 'join',
       name: finalName,
@@ -406,7 +415,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 >
                   <ChevronLeft size={16} />
                 </button>
-
                 <div
                   ref={mapViewportRef}
                   className="map-carousel-viewport"
@@ -440,7 +448,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     })}
                   </div>
                 </div>
-
                 <button
                   type="button"
                   className="map-carousel-btn"
@@ -451,7 +458,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   <ChevronRight size={16} />
                 </button>
               </div>
-
               <div className="map-carousel-steps" aria-label="Điều hướng nhanh bản đồ">
                 {MAP_CATALOG.map((mapItem) => {
                   const isActive = selectedMapId === mapItem.id;
@@ -571,6 +577,27 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </button>
           </form>
         </div>
+      </div>
+
+      <div
+        className="menu-version-badge"
+        style={{
+          position: 'fixed',
+          right: '16px',
+          bottom: '12px',
+          fontSize: '11px',
+          fontFamily: 'var(--font-mono, monospace)',
+          color: 'rgba(255, 224, 178, 0.78)',
+          background: 'rgba(12, 9, 7, 0.76)',
+          border: '1px solid rgba(255, 183, 77, 0.28)',
+          borderRadius: '6px',
+          padding: '4px 9px',
+          letterSpacing: '0.4px',
+          pointerEvents: 'none',
+          userSelect: 'none',
+        }}
+      >
+        {APP_VERSION_LABEL}
       </div>
     </div>
   );
