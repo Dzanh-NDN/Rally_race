@@ -564,51 +564,27 @@ async function startServer(): Promise<void> {
       player.gear = typeof data.gear === 'number' ? data.gear : player.gear;
       player.speed = Number(data.speed) || 0;
 
-      let justFinished = false;
-
       if (room.mode === 'RACE') {
+        // Cán đích CHỈ được xác nhận qua sự kiện 'finish_race' (xem bên dưới).
+        // player_move chỉ cập nhật tiến độ, luôn bị chặn ở MAX_UNFINISHED_PROGRESS.
         if (!player.finished && room.status === 'RACING' && !room.raceEnded) {
-          const nowMs = Date.now();
           const raceStartAtMs = room.raceStartAtMs;
-          const raceStarted = raceStartAtMs !== null && nowMs >= raceStartAtMs;
-          const elapsedMs = raceStarted && raceStartAtMs !== null ? nowMs - raceStartAtMs : 0;
-          // Chỉ chấp nhận cán đích khi đã xuất phát >= 3 giây và đã qua >= 1 checkpoint trung gian
-          const canFinish =
-            raceStarted &&
-            elapsedMs >= MIN_FINISH_ELAPSED_MS &&
-            player.checkpointsPassed >= MIN_CHECKPOINTS_BEFORE_FINISH;
-          const wantsFinish = data.finished === true;
-
+          const raceStarted = raceStartAtMs !== null && Date.now() >= raceStartAtMs;
           if (typeof data.progress === 'number') {
-            const reported = Math.min(1, Math.max(0, data.progress));
             if (!raceStarted) {
               player.progress = 0;
             } else {
-              player.progress =
-                wantsFinish && canFinish ? reported : Math.min(reported, MAX_UNFINISHED_PROGRESS);
+              const reported = Math.min(1, Math.max(0, data.progress));
+              player.progress = Math.min(reported, MAX_UNFINISHED_PROGRESS);
               const passed = CHECKPOINT_PROGRESS_THRESHOLDS.filter(
                 (t) => player.progress >= t
               ).length;
               player.checkpointsPassed = Math.max(player.checkpointsPassed, passed);
             }
           }
-          if (wantsFinish && canFinish) {
-            player.finished = true;
-            player.progress = 1;
-            if (typeof data.finishTimeMs === 'number' && Number.isFinite(data.finishTimeMs)) {
-              player.finishTimeMs = Math.max(0, Math.round(data.finishTimeMs));
-            } else if (room.raceStartAtMs !== null) {
-              player.finishTimeMs = Math.max(0, Date.now() - room.raceStartAtMs);
-            } else {
-              player.finishTimeMs = 0;
-            }
-            justFinished = true;
-          }
         }
-      } else {
-        if (typeof data.progress === 'number') player.progress = data.progress;
-        if (typeof data.finished === 'boolean') player.finished = data.finished;
-        if (typeof data.finishTimeMs === 'number') player.finishTimeMs = data.finishTimeMs;
+      } else if (typeof data.progress === 'number') {
+        player.progress = data.progress;
       }
 
       socket.to(roomId).emit('player_moved', {
@@ -627,9 +603,52 @@ async function startServer(): Promise<void> {
         finishTimeMs: player.finishTimeMs,
       });
 
-      if (justFinished) {
-        handlePlayerCrossedFinish(room, player, io);
+    });
+
+    // Người chơi tự báo đã cán vạch đích. Danh tính LUÔN lấy từ socket.id của người gửi.
+    socket.on('finish_race', (data: Record<string, unknown> | undefined) => {
+      const roomId = socket.data.roomId as string | undefined;
+      if (!roomId) return;
+      const room = rooms.get(roomId);
+      if (!room) return;
+      const player = room.players.get(socket.id);
+      if (!player) return;
+      if (room.mode !== 'RACE' || room.status !== 'RACING' || room.raceEnded) return;
+      if (player.finished) return;
+
+      const nowMs = Date.now();
+      const raceStartAtMs = room.raceStartAtMs;
+      const raceStarted = raceStartAtMs !== null && nowMs >= raceStartAtMs;
+      const elapsedMs = raceStarted && raceStartAtMs !== null ? nowMs - raceStartAtMs : 0;
+      const canFinish =
+        raceStarted &&
+        elapsedMs >= MIN_FINISH_ELAPSED_MS &&
+        player.checkpointsPassed >= MIN_CHECKPOINTS_BEFORE_FINISH;
+      if (!canFinish) return;
+
+      player.finished = true;
+      player.progress = 1;
+      if (typeof data?.finishTimeMs === 'number' && Number.isFinite(data.finishTimeMs)) {
+        player.finishTimeMs = Math.max(0, Math.round(data.finishTimeMs));
+      } else {
+        player.finishTimeMs = Math.max(0, nowMs - (raceStartAtMs ?? nowMs));
       }
+
+      let rank = 0;
+      for (const p of room.players.values()) {
+        if (p.finished) rank += 1;
+      }
+
+      // Broadcast cho TOÀN phòng (kể cả người gửi), kèm playerId = socket.id
+      io.to(roomId).emit('player_finished', {
+        roomId,
+        playerId: socket.id,
+        playerName: player.name,
+        finishTimeMs: player.finishTimeMs,
+        rank,
+      });
+
+      handlePlayerCrossedFinish(room, player, io);
     });
 
     socket.on('update_car', (carConfig: Record<string, unknown> | undefined) => {

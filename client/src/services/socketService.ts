@@ -89,7 +89,10 @@ export interface SocketCallbacks {
     slots: Record<string, number>;
     countdownSec: number;
   }) => void;
+  /** Một người chơi KHÁC (remote) vừa về đích: chỉ ẩn xe + cập nhật bảng xếp hạng. */
   onPlayerFinished?: (data: { playerId: string; finishTimeMs: number | null }) => void;
+  /** CHÍNH MÌNH (socket.id) được server xác nhận về đích: khóa điều khiển + bật Spectate. */
+  onLocalPlayerFinished?: (data: { playerId: string; finishTimeMs: number | null }) => void;
   onRaceCountdownEnd?: (payload: RaceCountdownEndPayload) => void;
   onRaceEnded?: (payload: RaceEndedPayload) => void;
   onJoinError?: (message: string) => void;
@@ -263,11 +266,8 @@ export class SocketService {
       entry.targetQuat.setFromEuler(this.tempEuler);
     }
     entry.speed = Number(data.speed) || 0;
-    if (typeof data.progress === 'number') entry.progress = data.progress;
-    if (typeof data.finished === 'boolean') entry.finished = data.finished;
-    if (typeof data.finishTimeMs === 'number' || data.finishTimeMs === null) {
-      entry.finishTimeMs = data.finishTimeMs;
-    }
+    // Trạng thái 'finished' của remote CHỈ đổi qua sự kiện 'player_finished' của server.
+    if (typeof data.progress === 'number' && !entry.finished) entry.progress = data.progress;
   }
 
   private spawnRemotePlayer(player: PlayerState): void {
@@ -401,36 +401,55 @@ export class SocketService {
 
     s.on('player_moved', (data) => {
       const entry = this.remotePlayers.get(data?.id);
-      const prevFinished = entry
-        ? entry.finished
-        : Boolean(data?.id && this.roomPlayersData[data.id]?.finished);
-
       if (entry) {
         this.applyTransformFromData(entry, data);
         if (entry.finished) {
           entry.mesh.visible = false;
         }
       }
-      if (data?.id && this.roomPlayersData[data.id]) {
-        const p = this.roomPlayersData[data.id];
+      const p = data?.id ? this.roomPlayersData[data.id] : undefined;
+      if (p) {
         p.x = Number(data.x) || 0;
         p.y = Number(data.y) || 0;
         p.z = Number(data.z) || 0;
         p.gear = data.gear ?? p.gear;
         p.speed = Number(data.speed) || 0;
-        if (typeof data.progress === 'number') p.progress = data.progress;
-        if (typeof data.finished === 'boolean') p.finished = data.finished;
-        if (typeof data.finishTimeMs === 'number' || data.finishTimeMs === null) {
-          p.finishTimeMs = data.finishTimeMs;
-        }
+        if (typeof data.progress === 'number' && !p.finished) p.progress = data.progress;
+      }
+    });
+
+    s.on('player_finished', (data) => {
+      const playerId: string | undefined = data?.playerId;
+      if (!playerId) return;
+      const finishTimeMs: number | null =
+        typeof data.finishTimeMs === 'number' ? data.finishTimeMs : null;
+      const myId = s.id ?? this.myPlayerId;
+      const isLocal = playerId === myId;
+
+      const p = this.roomPlayersData[playerId];
+      const alreadyFinished = Boolean(p?.finished);
+      if (p) {
+        p.finished = true;
+        p.progress = 1;
+        p.finishTimeMs = finishTimeMs;
       }
 
-      if (data?.id && !prevFinished && data?.finished === true) {
-        this.callbacks.onPlayerFinished?.({
-          playerId: data.id,
-          finishTimeMs: typeof data.finishTimeMs === 'number' ? data.finishTimeMs : null,
-        });
+      if (isLocal) {
+        // Chính mình về đích: giao cho GameEngine khóa điều khiển + bật Spectate
+        this.callbacks.onLocalPlayerFinished?.({ playerId, finishTimeMs });
+        return;
       }
+
+      // Người khác về đích: CHỈ ẩn xe của họ (không đụng tới điều khiển/camera của mình)
+      const entry = this.remotePlayers.get(playerId);
+      if (entry) {
+        entry.finished = true;
+        entry.progress = 1;
+        entry.finishTimeMs = finishTimeMs;
+        entry.mesh.visible = false;
+      }
+      if (alreadyFinished) return;
+      this.callbacks.onPlayerFinished?.({ playerId, finishTimeMs });
     });
 
     s.on('player_car_updated', ({ id, carConfig }) => {
@@ -669,6 +688,15 @@ export class SocketService {
     }
 
     this.socket.emit('player_move', state);
+  }
+
+  /** Báo cho server biết xe của CHÍNH MÌNH đã cán vạch đích (server dùng socket.id người gửi). */
+  public sendFinishRace(payload: { finishTimeMs: number | null }): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
+    this.socket.emit('finish_race', {
+      playerId: this.socket.id,
+      finishTimeMs: payload.finishTimeMs,
+    });
   }
 
   public sendCarConfig(carConfig: CarTuningConfig): void {

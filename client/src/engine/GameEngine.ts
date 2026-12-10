@@ -62,6 +62,7 @@ const LEADERBOARD_INTERVAL_MS = 250;
 
 // Điều kiện cán vạch đích: tối thiểu 3 giây kể từ lúc xuất phát và đã qua >= 1 checkpoint trung gian
 const MIN_RACE_TIME_BEFORE_FINISH_MS = 3000;
+const FINISH_REQUEST_RETRY_MS = 1000;
 const CHECKPOINT_COUNT = 3;
 const CHECKPOINT_WINDOW = 0.03;
 // Bỏ qua các bước nhảy tiến độ bất thường trong 1 frame (lỗi nhận diện u)
@@ -128,6 +129,8 @@ export class GameEngine {
   private raceEnded = false;
   private raceStatus: RaceStatus = 'IDLE';
   private spectateCamOverride = false;
+  private pendingFinishTimeMs: number | null = null;
+  private lastFinishRequestMs = 0;
   private finalRaceResults: LeaderboardEntry[] | null = null;
   private raceEndCountdownTimer: number | null = null;
   private raceEndDeadlinePerfMs: number | null = null;
@@ -351,12 +354,21 @@ export class GameEngine {
         );
         this.startCountdown(countdownSec);
       },
+      // NGƯỜI KHÁC về đích: chỉ ẩn xe của họ + cập nhật bảng xếp hạng.
+      // Tuyệt đối không khóa điều khiển / bật Spectate của người chơi hiện tại.
       onPlayerFinished: ({ playerId }) => {
+        const remoteMesh = this.socketService.getRemotePlayerMesh(playerId);
+        if (remoteMesh) remoteMesh.visible = false;
+        // Chỉ khi chính mình đang xem POV đúng người này (đã về đích trước đó) mới chuyển mục tiêu
         if (this.spectateTargetId === playerId) {
           const nextIds = this.getActiveSpectateIds();
           this.setSpectateTarget(nextIds[0] || null);
         }
         this.syncLeaderboardAndSpectate();
+      },
+      // CHÍNH MÌNH (socket.id) được server xác nhận về đích.
+      onLocalPlayerFinished: ({ finishTimeMs }) => {
+        this.handleLocalFinished(finishTimeMs);
       },
       onRaceCountdownEnd: (payload) => {
         this.startRaceEndCountdown(payload.finisherId, payload.finisherName, payload.countdownSec);
@@ -529,6 +541,8 @@ export class GameEngine {
     this.raceLapState.finishTimeMs = null;
     this.raceLapState.checkpoints = [];
     this.raceLapState.checkpointRadius = 0;
+    this.pendingFinishTimeMs = null;
+    this.lastFinishRequestMs = 0;
   }
 
   private stopRaceEndCountdown(): void {
@@ -681,6 +695,8 @@ export class GameEngine {
     lap.active = true;
     lap.finished = false;
     lap.finishTimeMs = null;
+    this.pendingFinishTimeMs = null;
+    this.lastFinishRequestMs = 0;
     lap.totalProgress = 0;
     lap.prevU = info.u;
     lap.startTimeMs = performance.now();
@@ -744,6 +760,36 @@ export class GameEngine {
     if (!this.raceLapState.finished && !this.raceEnded) {
       this.inputManager.updateCamera(true, 0, this.carCtrl.state);
     }
+    this.syncLeaderboardAndSpectate();
+  }
+
+  /** Chỉ chạy khi server xác nhận CHÍNH MÌNH đã về đích. */
+  private handleLocalFinished(serverFinishTimeMs: number | null): void {
+    const lap = this.raceLapState;
+    if (lap.finished || this.raceEnded) return;
+    if (this.roomInfo?.mode !== 'RACE' || this.raceStatus !== 'RACING') return;
+
+    lap.finished = true;
+    lap.totalProgress = lap.targetProgress;
+    lap.finishTimeMs = serverFinishTimeMs ?? this.pendingFinishTimeMs;
+    this.pendingFinishTimeMs = null;
+
+    // Ẩn xe của bản thân và khóa điều khiển lái
+    this.carCtrl.car.visible = false;
+    this.inputManager.clearInputs();
+    this.inputManager.releasePointerLock();
+    this.sound.stopDrivingSounds();
+    this.sound.playFinishBell();
+    this.callbacks.onToast?.(
+      this.world.isOpenTrack
+        ? '🏁 Bạn đã cán đích đường đua thẳng 3000m!'
+        : '🏁 Bạn đã hoàn thành vòng đua!',
+      'host'
+    );
+    this.callbacks.onRaceFinished?.();
+
+    // Bật Spectate POV những người chưa về đích
+    this.enterFinishedSpectatorMode();
     this.syncLeaderboardAndSpectate();
   }
 
@@ -962,7 +1008,6 @@ export class GameEngine {
         active: true,
       });
 
-      let justFinished = false;
       if (this.raceLapState.active && !this.raceLapState.finished && !this.raceEnded) {
         const roadInfo = this.world.getClosestRoadInfo(
           this.carCtrl.car.position.x,
@@ -981,25 +1026,18 @@ export class GameEngine {
           this.canCheckFinish() &&
           this.raceLapState.totalProgress >= this.raceLapState.targetProgress
         ) {
-          this.raceLapState.finished = true;
-          this.raceLapState.finishTimeMs = this.raceLapState.startTimeMs
-            ? Math.max(0, Math.round(performance.now() - this.raceLapState.startTimeMs))
-            : null;
-          justFinished = true;
-
-          // Ẩn mô hình 3D xe của người đã về đích và khóa điều khiển lái
-          this.carCtrl.car.visible = false;
-          this.inputManager.clearInputs();
-          this.inputManager.releasePointerLock();
-          this.sound.stopDrivingSounds();
-          this.sound.playFinishBell();
-          this.callbacks.onToast?.(
-            this.world.isOpenTrack
-              ? '🏁 Bạn đã cán đích đường đua thẳng 3000m!'
-              : '🏁 Bạn đã hoàn thành vòng đua!',
-            'host'
-          );
-          this.callbacks.onRaceFinished?.();
+          // Chỉ xét vạch đích cho xe của CHÍNH MÌNH. Chưa khóa gì ở đây:
+          // gửi 'finish_race' và chờ server xác nhận qua 'player_finished' (playerId === socket.id).
+          const nowPerf = performance.now();
+          if (this.pendingFinishTimeMs === null) {
+            this.pendingFinishTimeMs = this.raceLapState.startTimeMs
+              ? Math.max(0, Math.round(nowPerf - this.raceLapState.startTimeMs))
+              : 0;
+          }
+          if (nowPerf - this.lastFinishRequestMs >= FINISH_REQUEST_RETRY_MS) {
+            this.lastFinishRequestMs = nowPerf;
+            this.socketService.sendFinishRace({ finishTimeMs: this.pendingFinishTimeMs });
+          }
         }
       }
 
@@ -1026,14 +1064,10 @@ export class GameEngine {
             finished: this.raceLapState.finished,
             finishTimeMs: this.raceLapState.finishTimeMs,
           },
-          justFinished
+          false
         );
       }
 
-      if (justFinished) {
-        this.enterFinishedSpectatorMode();
-        this.syncLeaderboardAndSpectate();
-      }
     }
 
     this.socketService.update(dt);
