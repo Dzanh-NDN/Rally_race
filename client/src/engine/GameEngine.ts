@@ -27,6 +27,8 @@ import { createWorld, WorldInstance } from './WorldBuilder';
 
 export type ScreenPhase = 'menu' | 'lobby' | 'countdown' | 'racing';
 
+type RaceStatus = 'IDLE' | 'COUNTDOWN' | 'RACING' | 'ENDED';
+
 export interface RaceCountdownBannerData {
   finisherId: string;
   finisherName: string;
@@ -57,6 +59,13 @@ export interface GameEngineCallbacks {
 const FOG_COLOR = 0xecd2ae;
 const TELEMETRY_INTERVAL_MS = 40;
 const LEADERBOARD_INTERVAL_MS = 250;
+
+// Điều kiện cán vạch đích: tối thiểu 3 giây kể từ lúc xuất phát và đã qua >= 1 checkpoint trung gian
+const MIN_RACE_TIME_BEFORE_FINISH_MS = 3000;
+const CHECKPOINT_COUNT = 3;
+const CHECKPOINT_WINDOW = 0.03;
+// Bỏ qua các bước nhảy tiến độ bất thường trong 1 frame (lỗi nhận diện u)
+const MAX_STEP_PER_FRAME = 0.1;
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -112,9 +121,13 @@ export class GameEngine {
     targetProgress: 1,
     startTimeMs: null as number | null,
     finishTimeMs: null as number | null,
+    checkpoints: [] as Array<{ u: number; hit: boolean }>,
+    checkpointRadius: 0,
   };
 
   private raceEnded = false;
+  private raceStatus: RaceStatus = 'IDLE';
+  private spectateCamOverride = false;
   private finalRaceResults: LeaderboardEntry[] | null = null;
   private raceEndCountdownTimer: number | null = null;
   private raceEndDeadlinePerfMs: number | null = null;
@@ -259,6 +272,8 @@ export class GameEngine {
         this.finalRaceResults = null;
         this.spectateTargetId = null;
         this.lastSpectateCamTargetId = null;
+        this.restoreCameraAfterSpectate();
+        this.raceStatus = 'IDLE';
         this.carCtrl.car.visible = true;
 
         const resolvedMapId = normalizeMapId(mapId);
@@ -312,6 +327,9 @@ export class GameEngine {
         this.syncLeaderboardAndSpectate();
       },
       onRaceStarting: ({ mySlot, countdownSec }) => {
+        // Reset tuyệt đối trạng thái người chơi trước mỗi ván mới
+        this.resetPlayerRaceState();
+        this.raceStatus = 'COUNTDOWN';
         this.placeCarAtGridSlot(mySlot);
         const car = this.carCtrl.car;
         this.socketService.sendPlayerState(
@@ -345,6 +363,7 @@ export class GameEngine {
       },
       onRaceEnded: (payload) => {
         this.raceEnded = true;
+        this.raceStatus = 'ENDED';
         this.stopRaceEndCountdown();
         this.setGarageOpen(false, false);
         this.inputManager.clearInputs();
@@ -384,6 +403,8 @@ export class GameEngine {
       },
       onJoinError: (message) => {
         this.callbacks.onJoinLoadingChange?.(false);
+        this.raceStatus = 'IDLE';
+        this.restoreCameraAfterSpectate();
         this.resetRaceLapState();
         this.stopRaceEndCountdown();
         this.raceEnded = false;
@@ -506,6 +527,8 @@ export class GameEngine {
     this.raceLapState.targetProgress = 1;
     this.raceLapState.startTimeMs = null;
     this.raceLapState.finishTimeMs = null;
+    this.raceLapState.checkpoints = [];
+    this.raceLapState.checkpointRadius = 0;
   }
 
   private stopRaceEndCountdown(): void {
@@ -602,7 +625,7 @@ export class GameEngine {
       } else {
         this.sound.playCountdownBeep(true);
         this.callbacks.onCountdownTick?.('GO');
-        this.raceLapState.startTimeMs = performance.now();
+        this.armRaceStart();
         this.clock.getDelta();
         this.setPhase('racing');
         this.countdownTimer = window.setTimeout(() => {
@@ -613,6 +636,115 @@ export class GameEngine {
     };
 
     tick();
+  }
+
+  /**
+   * Đặt lại toàn bộ trạng thái của bản thân về mặc định khi bắt đầu đếm ngược / ván mới:
+   * isFinished = false, isSpectating = false, spectateTargetId = null,
+   * xe hiển thị (visible = true) và điều khiển lái được mở khóa.
+   */
+  private resetPlayerRaceState(): void {
+    this.stopRaceEndCountdown();
+    this.raceEnded = false;
+    this.finalRaceResults = null;
+    this.resetRaceLapState();
+
+    if (this.lastSpectateCamTargetId) {
+      this.socketService.setRemoteNameplateVisible(this.lastSpectateCamTargetId, true);
+      this.lastSpectateCamTargetId = null;
+    }
+    this.spectateTargetId = null;
+    this.restoreCameraAfterSpectate();
+
+    this.carCtrl.car.visible = true;
+    this.inputManager.clearInputs();
+    this.inputManager.resetSteer();
+    this.callbacks.onSpectateTargetsChange?.([], null);
+  }
+
+  private restoreCameraAfterSpectate(): void {
+    if (!this.spectateCamOverride) return;
+    this.spectateCamOverride = false;
+    this.inputManager.setCameraMode(this.preSpectateCamMode);
+  }
+
+  /** Gọi đúng lúc "GO": mở khóa hoàn toàn và bắt đầu tính giờ / tiến độ từ vị trí xuất phát thực tế. */
+  private armRaceStart(): void {
+    this.raceStatus = 'RACING';
+    this.raceEnded = false;
+    this.spectateTargetId = null;
+    this.carCtrl.car.visible = true;
+
+    const lap = this.raceLapState;
+    const car = this.carCtrl.car;
+    const info = this.world.getClosestRoadInfo(car.position.x, car.position.z);
+    lap.active = true;
+    lap.finished = false;
+    lap.finishTimeMs = null;
+    lap.totalProgress = 0;
+    lap.prevU = info.u;
+    lap.startTimeMs = performance.now();
+    this.buildCheckpoints(info.u);
+  }
+
+  private buildCheckpoints(startU: number): void {
+    const lap = this.raceLapState;
+    lap.checkpoints = [];
+    lap.checkpointRadius = 0;
+
+    if (this.world.isOpenTrack) {
+      const span = this.world.finishU - startU;
+      if (span <= 0.05) return;
+      for (let k = 1; k <= CHECKPOINT_COUNT; k += 1) {
+        lap.checkpoints.push({ u: startU + (span * k) / (CHECKPOINT_COUNT + 1), hit: false });
+      }
+      lap.checkpointRadius = CHECKPOINT_WINDOW * span;
+    } else {
+      for (let k = 1; k <= CHECKPOINT_COUNT; k += 1) {
+        lap.checkpoints.push({ u: (startU + k / (CHECKPOINT_COUNT + 1)) % 1, hit: false });
+      }
+      lap.checkpointRadius = CHECKPOINT_WINDOW;
+    }
+  }
+
+  private updateCheckpoints(u: number): void {
+    const lap = this.raceLapState;
+    for (const cp of lap.checkpoints) {
+      if (cp.hit) continue;
+      let d = Math.abs(u - cp.u);
+      if (!this.world.isOpenTrack) d = Math.min(d, 1 - d);
+      if (d <= lap.checkpointRadius) cp.hit = true;
+    }
+  }
+
+  /** Chỉ cho phép xét cán vạch đích khi đang RACING, đã >= 3 giây, và đã qua >= 1 checkpoint. */
+  private canCheckFinish(): boolean {
+    const lap = this.raceLapState;
+    if (this.raceStatus !== 'RACING' || this.phase !== 'racing') return false;
+    if (!lap.active || lap.finished || this.raceEnded) return false;
+    if (lap.startTimeMs === null) return false;
+    if (performance.now() - lap.startTimeMs < MIN_RACE_TIME_BEFORE_FINISH_MS) return false;
+    if (lap.checkpoints.length > 0 && !lap.checkpoints.some((cp) => cp.hit)) return false;
+    return true;
+  }
+
+  /** Ở chế độ đua, chỉ được xem POV khi chính mình đã về đích. */
+  private isSpectateAllowed(): boolean {
+    if (this.roomInfo?.mode !== 'RACE') return true;
+    return this.raceLapState.finished && !this.raceEnded;
+  }
+
+  private clearSpectate(): void {
+    if (this.lastSpectateCamTargetId) {
+      this.socketService.setRemoteNameplateVisible(this.lastSpectateCamTargetId, true);
+      this.lastSpectateCamTargetId = null;
+    }
+    this.spectateTargetId = null;
+    this.restoreCameraAfterSpectate();
+    if (!this.raceLapState.finished && !this.raceEnded) {
+      this.inputManager.updateCamera(true, 0, this.carCtrl.state);
+    }
+    this.syncLeaderboardAndSpectate();
   }
 
   private getActiveSpectateIds(): string[] {
@@ -626,10 +758,14 @@ export class GameEngine {
   }
 
   private enterFinishedSpectatorMode(): void {
-    if (this.raceEnded) return;
+    // Chỉ khi chính mình đã về đích VÀ vẫn còn ít nhất 1 người khác chưa về đích
+    if (this.raceEnded || !this.raceLapState.finished || this.raceStatus !== 'RACING') return;
     const activeIds = this.getActiveSpectateIds();
     if (activeIds.length > 0) {
-      this.preSpectateCamMode = this.inputManager.getCameraMode();
+      if (!this.spectateCamOverride) {
+        this.preSpectateCamMode = this.inputManager.getCameraMode();
+        this.spectateCamOverride = true;
+      }
       // Chuyển camera sang góc nhìn POV buồng lái (mode 2) khi sang chế độ khán giả
       this.inputManager.setCameraMode(2);
       this.setSpectateTarget(activeIds[0]);
@@ -745,6 +881,11 @@ export class GameEngine {
     const rawDt = this.clock.getDelta();
     const dt = Math.min(rawDt, 0.05);
 
+    // Chốt chặn: trong ván đua, chưa về đích thì không được ở chế độ khán giả
+    if (this.spectateTargetId !== null && !this.isSpectateAllowed()) {
+      this.clearSpectate();
+    }
+
     if (this.phase === 'menu' || this.phase === 'lobby') {
       this.updateOrbitCamera(dt, 0.25);
       this.sound.stopDrivingSounds();
@@ -830,10 +971,16 @@ export class GameEngine {
         const step = this.world.isOpenTrack
           ? roadInfo.u - this.raceLapState.prevU
           : ((roadInfo.u - this.raceLapState.prevU + 1.5) % 1) - 0.5;
-        this.raceLapState.totalProgress += step;
+        if (Math.abs(step) <= MAX_STEP_PER_FRAME) {
+          this.raceLapState.totalProgress += step;
+        }
         this.raceLapState.prevU = roadInfo.u;
+        this.updateCheckpoints(roadInfo.u);
 
-        if (this.raceLapState.totalProgress >= this.raceLapState.targetProgress) {
+        if (
+          this.canCheckFinish() &&
+          this.raceLapState.totalProgress >= this.raceLapState.targetProgress
+        ) {
           this.raceLapState.finished = true;
           this.raceLapState.finishTimeMs = this.raceLapState.startTimeMs
             ? Math.max(0, Math.round(performance.now() - this.raceLapState.startTimeMs))
@@ -978,6 +1125,8 @@ export class GameEngine {
       this.lastSpectateCamTargetId = null;
     }
     this.spectateTargetId = null;
+    this.spectateCamOverride = false;
+    this.raceStatus = 'IDLE';
     this.inputManager.setCameraMode(this.preSpectateCamMode);
     this.inputManager.exitToMenu();
     if (this.currentMapId !== 'mountain') {
@@ -1134,6 +1283,8 @@ export class GameEngine {
   }
 
   public setSpectateTarget(playerId: string | null): void {
+    if (playerId !== null && !this.isSpectateAllowed()) return;
+
     if (playerId === null && this.raceLapState.finished && !this.raceEnded) {
       const activeIds = this.getActiveSpectateIds();
       if (activeIds.length > 0) {
@@ -1184,6 +1335,9 @@ export class GameEngine {
     this.inputManager.updateCamera(true, 0, this.carCtrl.state);
 
     if (this.raceLapState.active && !this.raceLapState.finished) {
+      this.raceLapState.checkpoints.forEach((cp) => {
+        cp.hit = true;
+      });
       this.raceLapState.prevU = finishSpawn.u;
       if (this.world.isOpenTrack) {
         this.raceLapState.totalProgress = Math.max(

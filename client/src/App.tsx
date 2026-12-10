@@ -117,6 +117,8 @@ export function App() {
           setMyRaceFinished(false);
           setRaceEnded(false);
           setRaceEndCountdown(null);
+          setSpectateTargets([]);
+          setActiveSpectateId(null);
         }
       },
       onRoomInfoChange: (info) => setRoomInfo(info),
@@ -226,6 +228,13 @@ export function App() {
     isPlayingActive &&
     !garageOpen &&
     ((roomInfo?.mode === 'RACE' && leaderboard.length > 0) || leaderboard.length > 1);
+  const isRaceMode = roomInfo?.mode === 'RACE';
+  // Ở chế độ đua: chỉ hiện SpectateBar khi chính mình đã về đích VÀ còn ít nhất 1 người chưa về
+  const showSpectateBar =
+    isPlayingActive &&
+    !garageOpen &&
+    !raceEnded &&
+    (!isRaceMode || (myRaceFinished && spectateTargets.length > 0));
 
   return (
     <div className="rally-viewport-root">
@@ -312,10 +321,11 @@ export function App() {
       />
 
       <SpectateBar
-        visible={isPlayingActive && !garageOpen && !raceEnded}
+        visible={showSpectateBar}
         targets={spectateTargets}
         activeTargetId={activeSpectateId}
         raceFinished={myRaceFinished}
+        requireFinished={isRaceMode}
         canReturnToCar={!myRaceFinished}
         hotkeysDisabled={garageOpen || settingsOpen}
         camName={telemetry.camName}

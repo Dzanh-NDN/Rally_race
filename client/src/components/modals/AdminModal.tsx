@@ -55,12 +55,12 @@ export const AdminModal: React.FC<AdminModalProps> = ({
               type="range"
               className="admin-speed-slider"
               min={1}
-              max={1000}
+              max={50}
               step={0.1}
               value={adminState.speedMultiplier}
               onChange={(e) =>
                 onUpdateAdminState({
-                  speedMultiplier: Math.min(5, Math.max(1, parseFloat(e.target.value) || 1)),
+                  speedMultiplier: Math.min(50, Math.max(1, parseFloat(e.target.value) || 1)),
                 })
               }
             />

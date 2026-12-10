@@ -7,6 +7,7 @@ export interface SpectateBarProps {
   targets: SpectateTarget[];
   activeTargetId: string | null;
   raceFinished: boolean;
+  requireFinished?: boolean;
   canReturnToCar?: boolean;
   hotkeysDisabled?: boolean;
   camName?: string;
@@ -19,6 +20,7 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
   targets,
   activeTargetId,
   raceFinished,
+  requireFinished = false,
   canReturnToCar = true,
   hotkeysDisabled = false,
   camName,
@@ -27,6 +29,8 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
 }) => {
   const activeIdx = targets.findIndex((t) => t.id === activeTargetId);
   const activeTarget = activeIdx >= 0 ? targets[activeIdx] : null;
+  // Chỉ hiển thị khi còn người chưa về đích và (ở chế độ đua) chính mình đã về đích
+  const canShow = visible && targets.length > 0 && (!requireFinished || raceFinished);
 
   const handlePrev = useCallback(() => {
     if (targets.length === 0) return;
@@ -47,7 +51,7 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
   }, [activeIdx, onSelectTarget, targets]);
 
   useEffect(() => {
-    if (!visible || targets.length === 0 || hotkeysDisabled) return;
+    if (!canShow || hotkeysDisabled) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -73,9 +77,9 @@ export const SpectateBar: React.FC<SpectateBarProps> = ({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNext, handlePrev, hotkeysDisabled, targets.length, visible]);
+  }, [canShow, handleNext, handlePrev, hotkeysDisabled]);
 
-  if (!visible || targets.length === 0) return null;
+  if (!canShow) return null;
   if (!activeTargetId && !raceFinished) return null;
 
   return (

@@ -16,6 +16,11 @@ const VALID_MAP_IDS = new Set<MapId>(['mountain', 'circuit', 'drag']);
 const DEFAULT_MAP_ID: MapId = 'mountain';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'rally_admin_2026';
 const RACE_FINISH_COUNTDOWN_SEC = 20;
+// Chống nhận diện cán đích nhầm lúc xuất phát
+const MIN_FINISH_ELAPSED_MS = 3000;
+const CHECKPOINT_PROGRESS_THRESHOLDS = [0.25, 0.5, 0.75];
+const MIN_CHECKPOINTS_BEFORE_FINISH = 1;
+const MAX_UNFINISHED_PROGRESS = 0.999;
 
 interface ServerPlayerData {
   id: string;
@@ -34,6 +39,7 @@ interface ServerPlayerData {
   progress: number;
   finished: boolean;
   finishTimeMs: number | null;
+  checkpointsPassed: number;
   carConfig: Record<string, unknown>;
 }
 
@@ -466,6 +472,7 @@ async function startServer(): Promise<void> {
         progress: 0,
         finished: false,
         finishTimeMs: null,
+        checkpointsPassed: 0,
         carConfig:
           payload.carConfig && typeof payload.carConfig === 'object'
             ? (payload.carConfig as Record<string, unknown>)
@@ -520,6 +527,7 @@ async function startServer(): Promise<void> {
         player.progress = 0;
         player.finished = false;
         player.finishTimeMs = null;
+        player.checkpointsPassed = 0;
         slots[playerId] = idx;
         idx += 1;
       }
@@ -529,6 +537,7 @@ async function startServer(): Promise<void> {
         mapId: room.mapId,
         slots,
         countdownSec: 3,
+        startAtMs: room.raceStartAtMs,
       });
 
       broadcastRoomsList(io);
@@ -559,10 +568,31 @@ async function startServer(): Promise<void> {
 
       if (room.mode === 'RACE') {
         if (!player.finished && room.status === 'RACING' && !room.raceEnded) {
+          const nowMs = Date.now();
+          const raceStartAtMs = room.raceStartAtMs;
+          const raceStarted = raceStartAtMs !== null && nowMs >= raceStartAtMs;
+          const elapsedMs = raceStarted && raceStartAtMs !== null ? nowMs - raceStartAtMs : 0;
+          // Chỉ chấp nhận cán đích khi đã xuất phát >= 3 giây và đã qua >= 1 checkpoint trung gian
+          const canFinish =
+            raceStarted &&
+            elapsedMs >= MIN_FINISH_ELAPSED_MS &&
+            player.checkpointsPassed >= MIN_CHECKPOINTS_BEFORE_FINISH;
+          const wantsFinish = data.finished === true;
+
           if (typeof data.progress === 'number') {
-            player.progress = Math.min(1, Math.max(0, data.progress));
+            const reported = Math.min(1, Math.max(0, data.progress));
+            if (!raceStarted) {
+              player.progress = 0;
+            } else {
+              player.progress =
+                wantsFinish && canFinish ? reported : Math.min(reported, MAX_UNFINISHED_PROGRESS);
+              const passed = CHECKPOINT_PROGRESS_THRESHOLDS.filter(
+                (t) => player.progress >= t
+              ).length;
+              player.checkpointsPassed = Math.max(player.checkpointsPassed, passed);
+            }
           }
-          if (data.finished === true) {
+          if (wantsFinish && canFinish) {
             player.finished = true;
             player.progress = 1;
             if (typeof data.finishTimeMs === 'number' && Number.isFinite(data.finishTimeMs)) {
