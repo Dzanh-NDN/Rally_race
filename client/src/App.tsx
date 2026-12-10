@@ -4,6 +4,7 @@ import {
   AppState,
   CarTuningConfig,
   ControlMode,
+  DriftNotice,
   GameSettings,
   KeyBindings,
   LeaderboardEntry,
@@ -23,7 +24,12 @@ import {
   resetKeyBindings,
   saveKeyBindings,
 } from './services/storageService';
-import { GameEngine, RaceCountdownBannerData, ScreenPhase } from './engine/GameEngine';
+import {
+  GameEngine,
+  RaceCountdownBannerData,
+  RaceEndedSummaryData,
+  ScreenPhase,
+} from './engine/GameEngine';
 import { MainMenu } from './components/menu/MainMenu';
 import { LobbyModal } from './components/lobby/LobbyModal';
 import { GarageModal } from './components/modals/GarageModal';
@@ -31,6 +37,7 @@ import { SettingsModal } from './components/modals/SettingsModal';
 import { AdminModal } from './components/modals/AdminModal';
 import { GameHUD } from './components/hud/GameHUD';
 import { Leaderboard } from './components/hud/Leaderboard';
+import { RaceResultModal } from './components/hud/RaceResultModal';
 import { SpectateBar } from './components/hud/SpectateBar';
 
 const INITIAL_TELEMETRY: TelemetryData = {
@@ -44,6 +51,9 @@ const INITIAL_TELEMETRY: TelemetryData = {
   camMode: 0,
   camName: 'Đuôi xe',
   isPointerLocked: false,
+  isDrifting: false,
+  driftScore: 0,
+  driftRings: 0,
 };
 
 const INITIAL_ADMIN: AdminState = {
@@ -65,6 +75,7 @@ export function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const toastTimersRef = useRef<number[]>([]);
+  const driftNoticeTimerRef = useRef<number | null>(null);
 
   const [appState, setAppState] = useState<AppState>('MENU');
   const [isCountingDown, setIsCountingDown] = useState(false);
@@ -80,6 +91,7 @@ export function App() {
     () => loadAllGameSettings() || DEFAULT_SETTINGS
   );
   const [telemetry, setTelemetry] = useState<TelemetryData>(INITIAL_TELEMETRY);
+  const [driftNotice, setDriftNotice] = useState<DriftNotice | null>(null);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [adminState, setAdminState] = useState<AdminState>(INITIAL_ADMIN);
@@ -91,6 +103,7 @@ export function App() {
   const [myRaceFinished, setMyRaceFinished] = useState(false);
   const [raceEnded, setRaceEnded] = useState(false);
   const [raceEndCountdown, setRaceEndCountdown] = useState<RaceCountdownBannerData | null>(null);
+  const [raceResultData, setRaceResultData] = useState<RaceEndedSummaryData | null>(null);
 
   const pushToast = useCallback((message: string, type: ToastType = 'join') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -107,6 +120,27 @@ export function App() {
     setToasts([]);
   }, []);
 
+  const showDriftNotice = useCallback((notice: Omit<DriftNotice, 'id'>) => {
+    if (driftNoticeTimerRef.current !== null) {
+      window.clearTimeout(driftNoticeTimerRef.current);
+      driftNoticeTimerRef.current = null;
+    }
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setDriftNotice({ id, ...notice });
+    driftNoticeTimerRef.current = window.setTimeout(() => {
+      setDriftNotice((prev) => (prev?.id === id ? null : prev));
+      driftNoticeTimerRef.current = null;
+    }, 1700);
+  }, []);
+
+  const clearDriftNotice = useCallback(() => {
+    if (driftNoticeTimerRef.current !== null) {
+      window.clearTimeout(driftNoticeTimerRef.current);
+      driftNoticeTimerRef.current = null;
+    }
+    setDriftNotice(null);
+  }, []);
+
   useEffect(() => {
     const mountEl = canvasMountRef.current;
     if (!mountEl) return;
@@ -120,8 +154,10 @@ export function App() {
           setMyRaceFinished(false);
           setRaceEnded(false);
           setRaceEndCountdown(null);
+          setRaceResultData(null);
           setSpectateTargets([]);
           setActiveSpectateId(null);
+          clearDriftNotice();
         }
       },
       onRoomInfoChange: (info) => setRoomInfo(info),
@@ -149,12 +185,15 @@ export function App() {
         setActiveSpectateId(activeId);
       },
       onToggleLeaderboard: () => setLeaderboardCollapsed((c) => !c),
+      onDriftNotice: (notice) => showDriftNotice(notice),
       onRaceFinished: () => setMyRaceFinished(true),
       onRaceCountdownEnd: (data) => setRaceEndCountdown(data),
-      onRaceEnded: () => {
+      onRaceEnded: (summary) => {
+        setRaceResultData(summary);
         setRaceEnded(true);
         setRaceEndCountdown(null);
         setLeaderboardCollapsed(false);
+        clearDriftNotice();
       },
     });
 
@@ -163,10 +202,11 @@ export function App() {
 
     return () => {
       clearToasts();
+      clearDriftNotice();
       engine.dispose();
       engineRef.current = null;
     };
-  }, [clearToasts, pushToast]);
+  }, [clearDriftNotice, clearToasts, pushToast, showDriftNotice]);
 
   const handleJoinSubmit = (payload: {
     action: 'join' | 'create';
@@ -257,12 +297,13 @@ export function App() {
   const isInGameOrLobby = appState !== 'MENU';
   const showHUD = appState === 'LOBBY' || appState === 'PLAYING';
   const isPlayingActive = appState === 'PLAYING' && !isCountingDown;
+  const isRaceMode = roomInfo?.mode === 'RACE';
   const showLeaderboard =
     isPlayingActive &&
     !garageOpen &&
-    ((roomInfo?.mode === 'RACE' && leaderboard.length > 0) || leaderboard.length > 1);
-  const isRaceMode = roomInfo?.mode === 'RACE';
-  // Ở chế độ đua: hiện SpectateBar ngay khi CHÍNH MÌNH về đích (kể cả khi không còn ai để xem)
+    !raceEnded &&
+    ((isRaceMode && leaderboard.length > 0) || leaderboard.length > 1);
+  // Ở chế độ đua: hiện SpectateBar ngay khi CHÍNH MÌNH về đích và tự đóng khi cuộc đua kết thúc
   const showSpectateBar =
     isPlayingActive &&
     !garageOpen &&
@@ -333,6 +374,7 @@ export function App() {
         isLobbyOpen={appState === 'LOBBY'}
         isSpectating={isRaceMode && (activeSpectateId !== null || myRaceFinished || raceEnded)}
         telemetry={telemetry}
+        driftNotice={driftNotice}
         controlMode={settings.controlMode}
         transmissionMode={settings.transmissionMode}
         keyBindings={settings.keyBindings}
@@ -368,6 +410,16 @@ export function App() {
         camName={telemetry.camName}
         onCycleCamera={() => engineRef.current?.cycleCamera()}
         onSelectTarget={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
+      />
+
+      <RaceResultModal
+        isOpen={isPlayingActive && isRaceMode && raceEnded}
+        mapId={raceResultData?.mapId || roomInfo?.mapId}
+        reason={raceResultData?.reason}
+        results={raceResultData?.results || leaderboard}
+        isHost={Boolean(roomInfo && roomInfo.myId === roomInfo.hostId)}
+        onLeaveToMenu={() => engineRef.current?.leaveRoom()}
+        onReturnToLobby={() => engineRef.current?.returnToLobby()}
       />
 
       <GarageModal

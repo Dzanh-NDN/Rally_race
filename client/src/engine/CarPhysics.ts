@@ -63,6 +63,7 @@ export interface CarUpdateResult {
   gearLabel: string;
   rpmInt: number;
   steerNorm: number;
+  isDrifting: boolean;
 }
 
 export interface CarNetworkState {
@@ -1204,6 +1205,13 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
     }
     dustMesh.instanceMatrix.needsUpdate = true;
 
+    const totalSpeedAfter = Math.hypot(vx, vz);
+    const slipRad = Math.atan2(Math.abs(vLat), Math.max(0.5, Math.abs(vFwd)));
+    const slipDeg = THREE.MathUtils.radToDeg(slipRad);
+    const isDriftingFinal =
+      totalSpeedAfter > 4.2 &&
+      (handbrake || Math.abs(vLat) > 1.85 || slipDeg > 12.5);
+
     let surfaceText = centerSurf.surface;
     let surfaceWarn = false;
     if (wasAirborne) {
@@ -1213,7 +1221,7 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
       surfaceWarn = true;
     } else if (inFoliage) {
       surfaceText = 'Xuyên tán lá / Bụi cây';
-    } else if (isDrifting) {
+    } else if (isDriftingFinal || isDrifting) {
       surfaceText = 'Trượt (Drift)';
     }
 
@@ -1225,6 +1233,7 @@ export function createCar(scene: THREE.Scene, world: WorldInstance): CarControll
       gearLabel: gInfo.label,
       rpmInt: Math.round(rpm),
       steerNorm,
+      isDrifting: isDriftingFinal,
     };
   }
 

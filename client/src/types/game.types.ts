@@ -108,6 +108,8 @@ export interface PlayerState {
   finished?: boolean;
   finishTimeMs?: number | null;
   finishOrder?: number | null;
+  driftScore?: number;
+  driftRings?: number;
   carConfig: Partial<CarTuningConfig>;
 }
 
@@ -142,6 +144,15 @@ export interface TelemetryData {
   camMode: CameraMode;
   camName: string;
   isPointerLocked: boolean;
+  isDrifting: boolean;
+  driftScore: number;
+  driftRings: number;
+}
+
+export interface DriftNotice {
+  id: string;
+  text: string;
+  type: 'bonus' | 'hint';
 }
 
 export interface AdminState {
@@ -177,6 +188,10 @@ export interface LeaderboardEntry {
   finished: boolean;
   finishTimeMs?: number | null;
   statusText?: string | null;
+  driftScore?: number;
+  driftRings?: number;
+  timeScore?: number;
+  totalScore?: number;
   rank: number;
 }
 
@@ -205,11 +220,16 @@ export interface RaceEndedResultItem {
   finished: boolean;
   finishTimeMs: number | null;
   statusText: string | null;
+  driftScore: number;
+  driftRings: number;
+  timeScore: number;
+  totalScore: number;
   rank: number;
 }
 
 export interface RaceEndedPayload {
   roomId: string;
+  mapId?: MapId;
   reason: RaceEndReason;
   results: RaceEndedResultItem[];
 }

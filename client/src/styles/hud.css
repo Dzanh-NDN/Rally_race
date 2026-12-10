@@ -1169,3 +1169,385 @@
   border-color: rgba(255, 138, 128, 0.8);
   color: #fff;
 }
+
+/* Drift Score HUD Card (Top-Right below action buttons in RACE mode) */
+.drift-hud-card {
+  position: fixed;
+  top: 64px;
+  right: 16px;
+  z-index: 20;
+  min-width: 196px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  background: rgba(25, 16, 12, 0.88);
+  border: 1px solid rgba(255, 183, 77, 0.38);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  color: #f5efe8;
+  pointer-events: none;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.drift-hud-card.drifting {
+  background: rgba(48, 26, 10, 0.94);
+  border-color: #ffb300;
+  box-shadow: 0 0 18px rgba(255, 167, 38, 0.36);
+}
+
+.drift-hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.drift-hud-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: #ffcc80;
+}
+
+.drift-state-badge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #ff6d00;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+}
+
+.drift-hud-value-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.drift-hud-score {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.05;
+  color: #ffd54f;
+}
+
+.drift-hud-rings {
+  font-size: 12px;
+  font-weight: 700;
+  color: #d7ccc8;
+}
+
+/* Floating Drift Ring Notice */
+.drift-notice-banner {
+  position: fixed;
+  top: 136px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  padding: 10px 22px;
+  border-radius: 10px;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  pointer-events: none;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  animation: driftNoticePop 0.2s ease-out;
+}
+
+.drift-notice-banner.bonus {
+  background: rgba(20, 62, 34, 0.94);
+  border: 2px solid #69f0ae;
+  color: #b9f6ca;
+}
+
+.drift-notice-banner.hint {
+  background: rgba(62, 28, 12, 0.94);
+  border: 1.5px solid #ff9800;
+  color: #ffe0b2;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+@keyframes driftNoticePop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+/* Centered Race Result Modal */
+.race-result-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(11, 8, 6, 0.78);
+  overflow-y: auto;
+}
+
+.race-result-panel {
+  width: 780px;
+  max-width: 100%;
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  padding: 24px 26px;
+  border-radius: 16px;
+  background: rgba(24, 17, 13, 0.97);
+  border: 1.5px solid rgba(255, 183, 77, 0.45);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.68);
+  color: #f5efe8;
+}
+
+.race-result-header {
+  text-align: center;
+  margin-bottom: 18px;
+}
+
+.race-result-kicker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #ffcc80;
+  letter-spacing: 0.4px;
+}
+
+.race-result-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #ffffff;
+}
+
+.race-result-table-wrap {
+  overflow-x: auto;
+  overflow-y: auto;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 10, 8, 0.68);
+}
+
+.race-result-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13.5px;
+}
+
+.race-result-table thead th {
+  padding: 11px 14px;
+  font-size: 11.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: #ffcc80;
+  background: rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  white-space: nowrap;
+}
+
+.race-result-table thead th:last-child,
+.race-result-table tbody td:last-child {
+  text-align: right;
+}
+
+.race-result-row {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.race-result-row:last-child {
+  border-bottom: none;
+}
+
+.race-result-row.me {
+  background: rgba(255, 183, 77, 0.12);
+}
+
+.race-result-row.top-1 {
+  background: rgba(255, 193, 7, 0.09);
+}
+
+.race-result-row td {
+  padding: 12px 14px;
+  vertical-align: middle;
+}
+
+.race-rank-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.race-rank-badge.gold {
+  background: rgba(255, 193, 7, 0.24);
+  border: 1px solid #ffd54f;
+  color: #ffe082;
+}
+
+.race-rank-badge.silver {
+  background: rgba(176, 190, 197, 0.22);
+  border: 1px solid #cfd8dc;
+  color: #eceff1;
+}
+
+.race-rank-badge.bronze {
+  background: rgba(255, 112, 67, 0.22);
+  border: 1px solid #ffab91;
+  color: #ffccbc;
+}
+
+.race-rank-badge.standard {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #d7ccc8;
+}
+
+.race-result-player-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 150px;
+}
+
+.race-result-player-name {
+  font-weight: 700;
+  color: #fff;
+}
+
+.race-time-done {
+  font-weight: 700;
+  color: #e0f2f1;
+}
+
+.race-time-dnf {
+  font-weight: 700;
+  color: #ff8a65;
+}
+
+.race-result-drift-cell {
+  white-space: nowrap;
+}
+
+.race-drift-pts {
+  font-weight: 700;
+  color: #69f0ae;
+  margin-right: 6px;
+}
+
+.race-drift-rings {
+  font-size: 12px;
+  color: #bcaaa4;
+}
+
+.race-result-total-cell {
+  white-space: nowrap;
+}
+
+.race-total-score {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 800;
+  color: #ffd54f;
+}
+
+.race-time-pts {
+  display: block;
+  font-size: 11px;
+  color: #bcaaa4;
+}
+
+.race-result-guest-hint {
+  margin-top: 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #d7ccc8;
+}
+
+.race-result-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.race-result-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-width: 210px;
+  padding: 13px 24px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, transform 0.1s;
+}
+
+.race-result-btn:active {
+  transform: scale(0.98);
+}
+
+.race-result-btn.exit {
+  background: #b71c1c;
+  border-color: rgba(255, 138, 128, 0.55);
+  color: #ffffff;
+}
+
+.race-result-btn.exit:hover {
+  background: #c62828;
+}
+
+.race-result-btn.lobby {
+  background: #ef6c00;
+  border-color: rgba(255, 204, 128, 0.6);
+  color: #ffffff;
+}
+
+.race-result-btn.lobby:hover {
+  background: #f57c00;
+}
+
+@media (max-width: 640px) {
+  .race-result-panel {
+    padding: 18px 14px;
+  }
+
+  .race-result-title {
+    font-size: 24px;
+  }
+
+  .race-result-btn {
+    width: 100%;
+  }
+}

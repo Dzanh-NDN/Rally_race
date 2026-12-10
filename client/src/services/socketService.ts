@@ -70,6 +70,8 @@ export interface OutgoingPlayerMove {
   progress?: number;
   finished?: boolean;
   finishTimeMs?: number | null;
+  driftScore?: number;
+  driftRings?: number;
 }
 
 export interface SocketCallbacks {
@@ -96,6 +98,7 @@ export interface SocketCallbacks {
   onLocalPlayerFinished?: (data: { playerId: string; finishTimeMs: number | null }) => void;
   onRaceCountdownEnd?: (payload: RaceCountdownEndPayload) => void;
   onRaceEnded?: (payload: RaceEndedPayload) => void;
+  onReturnedToLobby?: (info: RoomInfo) => void;
   onJoinError?: (message: string) => void;
   onRoomCountChange?: (data: { roomId: string; mode: RoomMode; playerCount: number }) => void;
   onAdminAuthChange?: (unlocked: boolean, errorMsg?: string) => void;
@@ -425,6 +428,8 @@ export class SocketService {
         p.gear = data.gear ?? p.gear;
         p.speed = Number(data.speed) || 0;
         if (typeof data.progress === 'number' && !p.finished) p.progress = data.progress;
+        if (typeof data.driftScore === 'number') p.driftScore = data.driftScore;
+        if (typeof data.driftRings === 'number') p.driftRings = data.driftRings;
       }
     });
 
@@ -443,6 +448,8 @@ export class SocketService {
         p.finished = true;
         p.progress = 1;
         p.finishTimeMs = finishTimeMs;
+        if (typeof data.driftScore === 'number') p.driftScore = data.driftScore;
+        if (typeof data.driftRings === 'number') p.driftRings = data.driftRings;
       }
 
       if (isLocal) {
@@ -522,6 +529,8 @@ export class SocketService {
           this.roomPlayersData[pid].progress = 0;
           this.roomPlayersData[pid].finished = false;
           this.roomPlayersData[pid].finishTimeMs = null;
+          this.roomPlayersData[pid].driftScore = 0;
+          this.roomPlayersData[pid].driftRings = 0;
         }
       });
       this.callbacks.onRaceStarting?.({
@@ -546,6 +555,8 @@ export class SocketService {
             this.roomPlayersData[item.id].finished = item.finished;
             this.roomPlayersData[item.id].finishTimeMs = item.finishTimeMs;
             this.roomPlayersData[item.id].progress = item.progress;
+            this.roomPlayersData[item.id].driftScore = item.driftScore;
+            this.roomPlayersData[item.id].driftRings = item.driftRings;
           }
           const entry = this.remotePlayers.get(item.id);
           if (entry) {
@@ -559,6 +570,42 @@ export class SocketService {
         });
       }
       this.callbacks.onRaceEnded?.(payload);
+    });
+
+    s.on('returned_to_lobby', (payload) => {
+      if (!payload || !this.currentRoomId) return;
+      this.currentStatus = payload.status || 'WAITING';
+      this.currentHostId = payload.hostId || this.currentHostId;
+      this.currentMapId = normalizeMapId(payload.mapId || this.currentMapId);
+      this.roomPlayersData = { ...(payload.players || {}) };
+
+      for (const entry of this.remotePlayers.values()) {
+        const remoteState = this.roomPlayersData[entry.id];
+        entry.finished = false;
+        entry.finishTimeMs = null;
+        entry.progress = 0;
+        entry.speed = 0;
+        entry.mesh.visible = true;
+        entry.nameplate.visible = true;
+        if (remoteState) {
+          this.applyTransformFromData(entry, remoteState);
+          entry.mesh.position.copy(entry.targetPos);
+          entry.mesh.quaternion.copy(entry.targetQuat);
+        }
+      }
+
+      if (this.myPlayerId && this.currentHostId) {
+        this.callbacks.onReturnedToLobby?.({
+          roomId: this.currentRoomId,
+          mode: this.currentMode,
+          mapId: this.currentMapId,
+          status: this.currentStatus,
+          hostId: this.currentHostId,
+          myId: this.myPlayerId,
+          players: { ...this.roomPlayersData },
+        });
+      }
+      this.callbacks.onPlayersStateChange?.({ ...this.roomPlayersData });
     });
 
     s.on('disconnect', () => {
@@ -696,6 +743,11 @@ export class SocketService {
     this.socket.emit('start_race');
   }
 
+  public returnToLobby(): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
+    this.socket.emit('return_to_lobby');
+  }
+
   public leaveRoom(): void {
     this.isJoining = false;
     if (this.socket && this.socket.connected && this.currentRoomId) {
@@ -725,17 +777,26 @@ export class SocketService {
       if (typeof state.finishTimeMs === 'number' || state.finishTimeMs === null) {
         me.finishTimeMs = state.finishTimeMs;
       }
+      if (typeof state.driftScore === 'number') me.driftScore = state.driftScore;
+      if (typeof state.driftRings === 'number') me.driftRings = state.driftRings;
     }
 
     this.socket.emit('player_move', state);
   }
 
   /** Báo cho server biết xe của CHÍNH MÌNH đã cán vạch đích (server dùng socket.id người gửi). */
-  public sendFinishRace(payload: { finishTimeMs: number | null }): void {
+  public sendFinishRace(payload: {
+    finishTimeMs: number | null;
+    driftScore?: number;
+    driftRings?: number;
+  }): void {
     if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
     this.socket.emit('finish_race', {
       playerId: this.socket.id,
       finishTimeMs: payload.finishTimeMs,
+      finishTime: payload.finishTimeMs !== null ? payload.finishTimeMs / 1000 : null,
+      driftScore: payload.driftScore ?? 0,
+      driftRings: payload.driftRings ?? 0,
     });
   }
 

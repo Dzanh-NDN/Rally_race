@@ -24,6 +24,8 @@ const MIN_FINISH_ELAPSED_MS = 3000;
 const CHECKPOINT_PROGRESS_THRESHOLDS = [0.25, 0.5, 0.75];
 const MIN_CHECKPOINTS_BEFORE_FINISH = 1;
 const MAX_UNFINISHED_PROGRESS = 0.999;
+const DRIFT_RING_POINTS = 500;
+const MAX_DRIFT_RINGS = 32;
 
 interface ServerPlayerData {
   id: string;
@@ -43,6 +45,8 @@ interface ServerPlayerData {
   finished: boolean;
   finishTimeMs: number | null;
   checkpointsPassed: number;
+  driftScore: number;
+  driftRings: number;
   carConfig: Record<string, unknown>;
 }
 
@@ -81,6 +85,10 @@ interface RaceEndedResultItem {
   finished: boolean;
   finishTimeMs: number | null;
   statusText: string | null;
+  driftScore: number;
+  driftRings: number;
+  timeScore: number;
+  totalScore: number;
   rank: number;
 }
 
@@ -189,26 +197,55 @@ function areAllPlayersFinished(room: RoomState): boolean {
   return true;
 }
 
+function sanitizeDriftScore(rawScore: unknown): number {
+  const num = Number(rawScore);
+  if (!Number.isFinite(num)) return 0;
+  return Math.min(MAX_DRIFT_RINGS * DRIFT_RING_POINTS, Math.max(0, Math.round(num)));
+}
+
+function sanitizeDriftRings(rawRings: unknown, fallbackScore: number): number {
+  const num = Number(rawRings);
+  if (Number.isFinite(num)) {
+    return Math.min(MAX_DRIFT_RINGS, Math.max(0, Math.round(num)));
+  }
+  return Math.min(MAX_DRIFT_RINGS, Math.max(0, Math.floor(fallbackScore / DRIFT_RING_POINTS)));
+}
+
 function buildRaceResults(room: RoomState): RaceEndedResultItem[] {
   const entries: RaceEndedResultItem[] = Array.from(room.players.values()).map((p) => {
     const color =
       typeof p.carConfig?.color === 'string' && p.carConfig.color ? p.carConfig.color : '#d62828';
+    const finished = Boolean(p.finished);
+    const finishTimeMs =
+      finished && typeof p.finishTimeMs === 'number' ? p.finishTimeMs : null;
+    const driftScore = sanitizeDriftScore(p.driftScore);
+    const driftRings = sanitizeDriftRings(p.driftRings, driftScore);
+    const finishTimeSec = finishTimeMs !== null ? finishTimeMs / 1000 : null;
+    const timeScore =
+      finishTimeSec !== null ? Math.max(500, Math.round(10000 - finishTimeSec * 50)) : 0;
+    const totalScore = timeScore + driftScore;
+
     return {
       id: p.id,
       name: p.name,
       color,
       isHost: p.id === room.hostId,
       speedKmh: Math.abs(Math.round((p.speed || 0) * 3.6)),
-      progress: p.finished ? 1 : Math.min(1, Math.max(0, Number(p.progress) || 0)),
-      finished: Boolean(p.finished),
-      finishTimeMs:
-        p.finished && typeof p.finishTimeMs === 'number' ? p.finishTimeMs : null,
-      statusText: p.finished ? null : 'Chưa xong',
+      progress: finished ? 1 : Math.min(1, Math.max(0, Number(p.progress) || 0)),
+      finished,
+      finishTimeMs,
+      statusText: finished ? null : 'Chưa xong',
+      driftScore,
+      driftRings,
+      timeScore,
+      totalScore,
       rank: 0,
     };
   });
 
+  // Xếp hạng theo Tổng điểm từ cao xuống thấp (bất kể ai cán đích trước)
   entries.sort((a, b) => {
+    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
     if (a.finished !== b.finished) return a.finished ? -1 : 1;
     if (a.finished && b.finished) {
       const ta = a.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
@@ -236,6 +273,7 @@ function finishRace(room: RoomState, io: Server, reason: 'timeout' | 'all_finish
   const results = buildRaceResults(room);
   io.to(room.id).emit('race_ended', {
     roomId: room.id,
+    mapId: room.mapId,
     reason,
     results,
   });
@@ -516,6 +554,8 @@ async function startServer(): Promise<void> {
         finished: false,
         finishTimeMs: null,
         checkpointsPassed: 0,
+        driftScore: 0,
+        driftRings: 0,
         carConfig:
           payload.carConfig && typeof payload.carConfig === 'object'
             ? (payload.carConfig as Record<string, unknown>)
@@ -571,6 +611,8 @@ async function startServer(): Promise<void> {
         player.finished = false;
         player.finishTimeMs = null;
         player.checkpointsPassed = 0;
+        player.driftScore = 0;
+        player.driftRings = 0;
         slots[playerId] = idx;
         idx += 1;
       }
@@ -581,6 +623,54 @@ async function startServer(): Promise<void> {
         slots,
         countdownSec: 3,
         startAtMs: room.raceStartAtMs,
+      });
+
+      broadcastRoomsList(io);
+    });
+
+    socket.on('return_to_lobby', () => {
+      const roomId = socket.data.roomId as string | undefined;
+      if (!roomId) return;
+      const room = rooms.get(roomId);
+      if (!room) return;
+      if (room.mode !== 'RACE' || room.status !== 'FINISHED') return;
+      if (room.hostId !== socket.id) return;
+
+      clearRoomRaceTimer(room);
+      room.status = 'WAITING';
+      room.raceEnded = false;
+      room.raceStartAtMs = null;
+      room.firstFinisherId = null;
+      room.firstFinisherName = null;
+      room.raceEndDeadlineMs = null;
+
+      const spawn = getDefaultSpawnForMap(room.mapId);
+      for (const player of room.players.values()) {
+        player.slot = null;
+        player.x = spawn.x;
+        player.y = spawn.y;
+        player.z = spawn.z;
+        player.qx = 0;
+        player.qy = 0;
+        player.qz = 0;
+        player.qw = 1;
+        player.gear = 1;
+        player.speed = 0;
+        player.progress = 0;
+        player.finished = false;
+        player.finishTimeMs = null;
+        player.checkpointsPassed = 0;
+        player.driftScore = 0;
+        player.driftRings = 0;
+      }
+
+      io.to(roomId).emit('returned_to_lobby', {
+        roomId: room.id,
+        mode: room.mode,
+        mapId: room.mapId,
+        status: room.status,
+        hostId: room.hostId,
+        players: Object.fromEntries(room.players.entries()),
       });
 
       broadcastRoomsList(io);
@@ -625,6 +715,13 @@ async function startServer(): Promise<void> {
               player.checkpointsPassed = Math.max(player.checkpointsPassed, passed);
             }
           }
+          if (raceStarted && data.driftScore !== undefined) {
+            const nextDriftScore = sanitizeDriftScore(data.driftScore);
+            if (nextDriftScore >= player.driftScore) {
+              player.driftScore = nextDriftScore;
+              player.driftRings = sanitizeDriftRings(data.driftRings, nextDriftScore);
+            }
+          }
         }
       } else if (typeof data.progress === 'number') {
         player.progress = data.progress;
@@ -644,6 +741,8 @@ async function startServer(): Promise<void> {
         progress: player.progress,
         finished: player.finished,
         finishTimeMs: player.finishTimeMs,
+        driftScore: player.driftScore,
+        driftRings: player.driftRings,
       });
 
     });
@@ -675,9 +774,21 @@ async function startServer(): Promise<void> {
       player.progress = 1;
       if (typeof data?.finishTimeMs === 'number' && Number.isFinite(data.finishTimeMs)) {
         player.finishTimeMs = Math.max(0, Math.round(data.finishTimeMs));
+      } else if (typeof data?.finishTime === 'number' && Number.isFinite(data.finishTime)) {
+        player.finishTimeMs = Math.max(0, Math.round(data.finishTime * 1000));
       } else {
         player.finishTimeMs = Math.max(0, nowMs - (raceStartAtMs ?? nowMs));
       }
+
+      if (data?.driftScore !== undefined) {
+        const reportedDrift = sanitizeDriftScore(data.driftScore);
+        player.driftScore = Math.max(player.driftScore, reportedDrift);
+        player.driftRings = sanitizeDriftRings(data.driftRings, player.driftScore);
+      }
+
+      const finishTimeSec = player.finishTimeMs / 1000;
+      const timeScore = Math.max(500, Math.round(10000 - finishTimeSec * 50));
+      const totalScore = timeScore + player.driftScore;
 
       let rank = 0;
       for (const p of room.players.values()) {
@@ -692,6 +803,10 @@ async function startServer(): Promise<void> {
         playerName: player.name,
         finishTime: player.finishTimeMs,
         finishTimeMs: player.finishTimeMs,
+        driftScore: player.driftScore,
+        driftRings: player.driftRings,
+        timeScore,
+        totalScore,
         rank,
       });
 

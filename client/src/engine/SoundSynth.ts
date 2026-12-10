@@ -284,6 +284,28 @@ export class SoundSynth {
     });
   }
 
+  public playDriftBonus(): void {
+    this.unlock();
+    if (!this.initialized || !this.ctx) return;
+    const notes = [587.33, 880, 1174.66];
+    notes.forEach((freq, idx) => {
+      this.playTone({
+        freq,
+        type: 'triangle',
+        startOffset: idx * 0.055,
+        duration: idx === notes.length - 1 ? 0.34 : 0.16,
+        gainPeak: 0.24,
+      });
+      this.playTone({
+        freq: freq * 1.5,
+        type: 'sine',
+        startOffset: idx * 0.055,
+        duration: 0.14,
+        gainPeak: 0.08,
+      });
+    });
+  }
+
   public setVolume(vol: number): void {
     this.settings.volume = clamp(Number(vol) || 0, 0, 1);
     saveAudioSettings(this.settings);

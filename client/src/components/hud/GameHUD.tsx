@@ -1,7 +1,8 @@
 import React from 'react';
-import { LogOut, Settings, Wrench } from 'lucide-react';
+import { Flame, LogOut, Settings, Wrench } from 'lucide-react';
 import {
   ControlMode,
+  DriftNotice,
   KeyBindings,
   RoomInfo,
   TelemetryData,
@@ -15,6 +16,7 @@ export interface GameHUDProps {
   isLobbyOpen: boolean;
   isSpectating: boolean;
   telemetry: TelemetryData;
+  driftNotice?: DriftNotice | null;
   controlMode: ControlMode;
   transmissionMode: TransmissionMode;
   keyBindings: KeyBindings;
@@ -30,6 +32,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   isLobbyOpen,
   isSpectating,
   telemetry,
+  driftNotice,
   controlMode,
   transmissionMode,
   keyBindings,
@@ -41,7 +44,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   if (!visible) return null;
 
   const playerCount = roomInfo ? Object.keys(roomInfo.players || {}).length : 0;
-  const modeLabel = roomInfo?.mode === 'RACE' ? 'ĐUA' : 'TỰ DO';
+  const isRaceMode = roomInfo?.mode === 'RACE';
+  const modeLabel = isRaceMode ? 'ĐUA' : 'TỰ DO';
 
   const isMouse = controlMode === 'mouse';
   const lockLabel = isMouse
@@ -91,6 +95,40 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {!isLobbyOpen && !isGarageOpen && !isSpectating && (
         <>
+          {isRaceMode && (
+            <div
+              className={`drift-hud-card ${telemetry.isDrifting ? 'drifting' : ''}`}
+              aria-live="polite"
+            >
+              <div className="drift-hud-top">
+                <span className="drift-hud-label">
+                  <Flame size={13} />
+                  <span>ĐIỂM DRIFT</span>
+                </span>
+                {telemetry.isDrifting && <span className="drift-state-badge">DRIFT</span>}
+              </div>
+              <div className="drift-hud-value-row">
+                <span className="drift-hud-score tabular-nums">
+                  +{telemetry.driftScore.toLocaleString('vi-VN')}
+                </span>
+                <span className="drift-hud-rings tabular-nums">
+                  {telemetry.driftRings} vòng
+                </span>
+              </div>
+            </div>
+          )}
+
+          {isRaceMode && driftNotice && (
+            <div
+              key={driftNotice.id}
+              className={`drift-notice-banner ${driftNotice.type}`}
+              role="status"
+              aria-live="polite"
+            >
+              {driftNotice.text}
+            </div>
+          )}
+
           <div className="controls-hud">
             <div className="hud-status-row">
               <span className={`lock-status-label ${lockClass}`}>{lockLabel}</span>
