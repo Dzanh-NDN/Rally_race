@@ -9,6 +9,7 @@ import {
   MapPin,
   Moon,
   Mountain,
+  Navigation,
   RefreshCw,
   Settings,
   Users,
@@ -52,6 +53,7 @@ function renderMapIcon(mapId: MapId) {
   if (mapId === 'drag') return <Gauge size={14} />;
   if (mapId === 'mulsanne') return <Zap size={14} />;
   if (mapId === 'night_city') return <Moon size={14} />;
+  if (mapId === 'endless_highway') return <Navigation size={14} />;
   return <Mountain size={14} />;
 }
 

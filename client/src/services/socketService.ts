@@ -14,6 +14,7 @@ import {
   RoomInfo,
   RoomMode,
   RoomStatus,
+  TrafficNpcTuple,
 } from '../types/game.types';
 import {
   applyCarMorph,
@@ -116,6 +117,7 @@ export interface SocketCallbacks {
   onAdminAuthChange?: (unlocked: boolean, errorMsg?: string) => void;
   onPlayersStateChange?: (players: Record<string, PlayerState>) => void;
   onRemoteHorn?: (playerId: string, active: boolean) => void;
+  onTrafficUpdate?: (npcs: TrafficNpcTuple[]) => void;
 }
 
 function applyRemoteCarConfig(
@@ -633,6 +635,11 @@ export class SocketService {
       this.callbacks.onRemoteHorn?.(id, Boolean(payload?.active));
     });
 
+    s.on('traffic_update', (npcs: TrafficNpcTuple[]) => {
+      if (!Array.isArray(npcs)) return;
+      this.callbacks.onTrafficUpdate?.(npcs);
+    });
+
     s.on('player_left', (payload) => {
       const leftId = typeof payload === 'string' ? payload : payload?.playerId;
       if (!leftId) return;
@@ -1016,6 +1023,16 @@ export class SocketService {
   public sendHorn(active: boolean): void {
     if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
     this.socket.emit('car_horn', { active: Boolean(active) });
+  }
+
+  public sendNpcHit(npcId: number, pushX: number, pushZ: number, impactSpeed: number): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
+    this.socket.emit('npc_hit', {
+      npcId,
+      pushX: round2(pushX),
+      pushZ: round2(pushZ),
+      impactSpeed: round2(impactSpeed),
+    });
   }
 
   public update(dt: number): void {

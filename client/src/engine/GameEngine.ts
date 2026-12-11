@@ -38,6 +38,7 @@ import { DriftRingManager, DriftRingUpdateParams } from './DriftRingManager';
 import { CAM_NAMES, InputManager } from './InputManager';
 import { RemotePlayerManager } from './RemotePlayerManager';
 import { SoundSynth } from './SoundSynth';
+import { TrafficManager } from './TrafficManager';
 import { createWorld, RoadInfo, SurfaceInfo, WorldInstance } from './WorldBuilder';
 
 export type ScreenPhase = 'menu' | 'lobby' | 'countdown' | 'racing';
@@ -124,6 +125,7 @@ export class GameEngine {
 
   private readonly autopilotAI: AutopilotAI;
   private readonly driftRingManager: DriftRingManager;
+  private readonly trafficManager: TrafficManager;
   private readonly remotePlayerManager: RemotePlayerManager;
   private readonly cameraController: CameraController;
 
@@ -319,6 +321,14 @@ export class GameEngine {
     });
     this.driftRingManager.attachWorld(this.scene, this.world);
 
+    this.trafficManager = new TrafficManager({
+      scene: this.scene,
+      sound: this.sound,
+      onDriftNotice: (notice) => this.callbacks.onDriftNotice?.(notice),
+      onNpcHit: (npcId, pushX, pushZ, impactSpeed) =>
+        this.socketService.sendNpcHit(npcId, pushX, pushZ, impactSpeed),
+    });
+
     this.remotePlayerManager = new RemotePlayerManager(this.scene, this.world);
 
     this.cameraController = new CameraController({
@@ -438,6 +448,7 @@ export class GameEngine {
         this.callbacks.onToast?.(`${playerName} đã vào phòng`, 'join');
 
         this.carCtrl.teleportTo(this.world.getFreeRoamSpawn());
+        this.world.updateDynamicWorld?.(this.carCtrl.car.position.x, this.carCtrl.car.position.z);
         if (mode === 'RACE' && status === 'WAITING') {
           this.setPhase('lobby');
         } else {
@@ -591,6 +602,9 @@ export class GameEngine {
         const dist = mesh ? this.carCtrl.car.position.distanceTo(mesh.position) : 25;
         this.sound.setRemoteHorn(playerId, active, dist);
       },
+      onTrafficUpdate: (npcs) => {
+        this.trafficManager.applyServerSnapshot(npcs);
+      },
     });
 
     this.socketService.setDynamicLightsEnabled(this.graphicsSettings.dynamicLights);
@@ -728,7 +742,12 @@ export class GameEngine {
     this.hemiLight.intensity = atmo.ambientIntensity;
     this.sun.color.setHex(atmo.sunColor);
     this.sun.intensity = atmo.sunIntensity;
-    this.scene.environmentIntensity = this.currentMapId === 'night_city' ? 0.28 : 0.62;
+    this.scene.environmentIntensity =
+      this.currentMapId === 'night_city'
+        ? 0.28
+        : this.currentMapId === 'endless_highway'
+          ? 0.44
+          : 0.62;
     this.applyRenderDistanceAndFog();
   }
 
@@ -739,6 +758,7 @@ export class GameEngine {
     this.carCtrl.setWorld(this.world);
     this.remotePlayerManager.setWorld(this.world);
     this.driftRingManager.attachWorld(this.scene, this.world);
+    this.trafficManager.setEnabled(nextMapId === 'endless_highway');
     this.applyMapAtmosphere();
   }
 
@@ -767,6 +787,7 @@ export class GameEngine {
     this.cameraController.setFinishViewCenter(null);
     this.cameraController.setFinishedAt(null);
     this.driftRingManager.reset();
+    this.trafficManager.reset();
   }
 
   private stopRaceEndCountdown(): void {
@@ -815,6 +836,7 @@ export class GameEngine {
 
     const spawn = this.world.getGridSpawn(slotIndex);
     this.carCtrl.teleportTo(spawn);
+    this.world.updateDynamicWorld?.(this.carCtrl.car.position.x, this.carCtrl.car.position.z);
     this.inputManager.resetSteer();
     this.cameraController.updateFollowCamera(true, 0, this.carCtrl.state, null, 0);
 
@@ -987,6 +1009,14 @@ export class GameEngine {
     });
   }
 
+  private getBonusScoreTotal(): number {
+    return this.driftRingManager.getScore() + this.trafficManager.getBonusScore();
+  }
+
+  private getBonusCountTotal(): number {
+    return this.driftRingManager.getCollectedCount() + this.trafficManager.getNearMissCount();
+  }
+
   private syncLeaderboardAndSpectate(): void {
     if (this.raceEnded && this.finalRaceResults) {
       this.callbacks.onLeaderboardChange?.(this.finalRaceResults);
@@ -1004,8 +1034,8 @@ export class GameEngine {
         progress: lapProgress,
         finished: this.raceLapState.finished,
         finishTimeMs: this.raceLapState.finishTimeMs,
-        driftScore: this.driftRingManager.getScore(),
-        driftRings: this.driftRingManager.getCollectedCount(),
+        driftScore: this.getBonusScoreTotal(),
+        driftRings: this.getBonusCountTotal(),
       },
       this.roomInfo?.mode
     );
@@ -1027,8 +1057,8 @@ export class GameEngine {
         this.lastFinishRequestMs = nowPerf;
         this.socketService.sendFinishRace({
           finishTimeMs: this.pendingFinishTimeMs,
-          driftScore: this.driftRingManager.getScore(),
-          driftRings: this.driftRingManager.getCollectedCount(),
+          driftScore: this.getBonusScoreTotal(),
+          driftRings: this.getBonusCountTotal(),
         });
       }
     }
@@ -1057,6 +1087,7 @@ export class GameEngine {
       dp.isDriftingNow = false;
       dp.canCollect = false;
       this.driftRingManager.update(dp);
+      this.trafficManager.update(dt, this.carCtrl, false);
     } else if (this.phase === 'countdown') {
       this.cameraController.updateFollowCamera(false, dt, this.carCtrl.state, null, 0);
       const ep = this.engineSoundParamsPool;
@@ -1075,11 +1106,13 @@ export class GameEngine {
       dp.isDriftingNow = false;
       dp.canCollect = false;
       this.driftRingManager.update(dp);
+      this.trafficManager.update(dt, this.carCtrl, false);
     } else if (this.garageOpen || this.settingsOpen) {
       if (this.garageOpen) {
         this.cameraController.updateOrbitCamera(dt, 0.48);
       }
       this.sound.stopDrivingSounds();
+      this.trafficManager.update(dt, this.carCtrl, false);
     } else if (activeSpectateId) {
       this.cameraController.updateSpectating(dt, this.getSpectateContext());
       this.sound.stopDrivingSounds();
@@ -1091,6 +1124,7 @@ export class GameEngine {
       dp.isDriftingNow = false;
       dp.canCollect = false;
       this.driftRingManager.update(dp);
+      this.trafficManager.update(dt, this.carCtrl, false);
     } else if (this.raceLapState.finished || this.raceEnded) {
       this.sound.stopDrivingSounds();
       const finishCenter = this.cameraController.getFinishViewCenter();
@@ -1099,6 +1133,7 @@ export class GameEngine {
       } else {
         this.cameraController.updateOrbitCamera(dt, 0.22);
       }
+      this.trafficManager.update(dt, this.carCtrl, false);
     } else {
       const prevCarX = this.carCtrl.car.position.x;
       const prevCarZ = this.carCtrl.car.position.z;
@@ -1111,6 +1146,13 @@ export class GameEngine {
       );
       const hud = this.carCtrl.update(dt, driver);
       const inputs = driver.getInputs();
+
+      this.world.updateDynamicWorld?.(this.carCtrl.car.position.x, this.carCtrl.car.position.z);
+      const canScoreNearMiss =
+        !this.raceLapState.finished &&
+        !this.raceEnded &&
+        (this.roomInfo?.mode !== 'RACE' || this.raceStatus === 'RACING');
+      this.trafficManager.update(dt, this.carCtrl, canScoreNearMiss);
 
       this.cameraController.updateFollowCamera(false, dt, this.carCtrl.state, null, hud.speedKmh);
 
@@ -1143,8 +1185,8 @@ export class GameEngine {
       tel.camMode = this.cameraController.getMode();
       tel.camName = this.cameraController.getModeName();
       tel.isPointerLocked = this.inputManager.isPointerLocked();
-      tel.driftScore = this.driftRingManager.getScore();
-      tel.driftRings = this.driftRingManager.getCollectedCount();
+      tel.driftScore = this.getBonusScoreTotal();
+      tel.driftRings = this.getBonusCountTotal();
 
       if (now - this.lastTelemetryTime >= TELEMETRY_INTERVAL_MS) {
         this.lastTelemetryTime = now;
@@ -1194,8 +1236,8 @@ export class GameEngine {
           this.finishAckPending = true;
           this.socketService.sendFinishRace({
             finishTimeMs: this.pendingFinishTimeMs,
-            driftScore: this.driftRingManager.getScore(),
-            driftRings: this.driftRingManager.getCollectedCount(),
+            driftScore: this.getBonusScoreTotal(),
+            driftRings: this.getBonusCountTotal(),
           });
           this.onLocalPlayerFinished(this.pendingFinishTimeMs);
         }
@@ -1223,10 +1265,17 @@ export class GameEngine {
         np.progress = lapProgress;
         np.finished = this.raceLapState.finished;
         np.finishTimeMs = this.raceLapState.finishTimeMs;
-        np.driftScore = this.driftRingManager.getScore();
-        np.driftRings = this.driftRingManager.getCollectedCount();
+        np.driftScore = this.getBonusScoreTotal();
+        np.driftRings = this.getBonusCountTotal();
         this.socketService.sendPlayerState(np, false);
       }
+    }
+
+    const spectateMesh = activeSpectateId
+      ? this.remotePlayerManager.getPlayerMesh(activeSpectateId)
+      : null;
+    if (spectateMesh) {
+      this.world.updateDynamicWorld?.(spectateMesh.position.x, spectateMesh.position.z);
     }
 
     this.remotePlayerManager.update(dt);
@@ -1377,11 +1426,18 @@ export class GameEngine {
     ) {
       return;
     }
-    const info = this.world.getClosestRoadInfo(
-      this.carCtrl.car.position.x,
-      this.carCtrl.car.position.z
-    );
-    this.carCtrl.resetCar(info.u);
+    if (this.world.getResetSpawn) {
+      this.carCtrl.teleportTo(
+        this.world.getResetSpawn(this.carCtrl.car.position.x, this.carCtrl.car.position.z)
+      );
+      this.world.updateDynamicWorld?.(this.carCtrl.car.position.x, this.carCtrl.car.position.z);
+    } else {
+      const info = this.world.getClosestRoadInfo(
+        this.carCtrl.car.position.x,
+        this.carCtrl.car.position.z
+      );
+      this.carCtrl.resetCar(info.u);
+    }
     this.inputManager.resetSteer();
     this.cameraController.updateFollowCamera(true, 0, this.carCtrl.state, null, 0);
   }
@@ -1654,6 +1710,7 @@ export class GameEngine {
     this.inputManager.dispose();
     this.remotePlayerManager.dispose();
     this.driftRingManager.dispose();
+    this.trafficManager.dispose();
     this.socketService.dispose();
     this.carCtrl.dispose();
     this.world.dispose();

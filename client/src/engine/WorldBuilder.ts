@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MapId, normalizeMapId } from '../types/game.types';
 import { buildCircuitWorld } from './maps/circuitMap';
 import { buildDragWorld } from './maps/dragMap';
+import { buildEndlessHighwayWorld } from './maps/endlessHighwayMap';
 import { WorldInstance } from './maps/mapTypes';
 import { buildMountainWorld } from './maps/mountainMap';
 import { buildMulsanneWorld } from './maps/mulsanneMap';
@@ -29,6 +30,15 @@ export function getCarLightingProfile(world?: WorldInstance | null): CarLighting
       fogSpotIntensity: 95,
     };
   }
+  if (world?.mapId === 'endless_highway') {
+    return {
+      isNight: true,
+      headlightEmissive: 2.0,
+      headSpotIntensity: 95,
+      headFillIntensity: 1.9,
+      fogSpotIntensity: 55,
+    };
+  }
   return {
     isNight: false,
     headlightEmissive: 1.05,
@@ -52,5 +62,6 @@ export function createWorld(
   if (normalized === 'drag') return buildDragWorld(scene);
   if (normalized === 'mulsanne') return buildMulsanneWorld(scene);
   if (normalized === 'night_city') return buildNightCityWorld(scene);
+  if (normalized === 'endless_highway') return buildEndlessHighwayWorld(scene);
   return buildMountainWorld(scene);
 }

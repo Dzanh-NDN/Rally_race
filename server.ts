@@ -6,14 +6,22 @@ import express from 'express';
 import cors from 'cors';
 import { Server, Socket } from 'socket.io';
 import { createServer as createViteServer } from 'vite';
+import { RoomTrafficSimulation } from './server/trafficSimulation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_PLAYERS_PER_ROOM = 5;
-type MapId = 'mountain' | 'circuit' | 'drag' | 'mulsanne' | 'night_city';
-const VALID_MAP_IDS = new Set<MapId>(['mountain', 'circuit', 'drag', 'mulsanne', 'night_city']);
+type MapId = 'mountain' | 'circuit' | 'drag' | 'mulsanne' | 'night_city' | 'endless_highway';
+const VALID_MAP_IDS = new Set<MapId>([
+  'mountain',
+  'circuit',
+  'drag',
+  'mulsanne',
+  'night_city',
+  'endless_highway',
+]);
 const DEFAULT_MAP_ID: MapId = 'mountain';
 const ADMIN_KEY = process.env.ADMIN_KEY || 'rallyadmin2026';
 const ADMIN_MAX_FAILED_ATTEMPTS = 5;
@@ -26,6 +34,8 @@ const MIN_CHECKPOINTS_BEFORE_FINISH = 1;
 const MAX_UNFINISHED_PROGRESS = 0.999;
 const DRIFT_RING_POINTS = 500;
 const MAX_DRIFT_RINGS = 32;
+const MAX_HIGHWAY_NEAR_MISS_SCORE = 100_000;
+const TRAFFIC_TICK_MS = 50; // 20Hz
 
 interface ServerPlayerData {
   id: string;
@@ -65,6 +75,7 @@ interface RoomState {
   raceEndDeadlineMs: number | null;
   raceEndTimer: ReturnType<typeof setTimeout> | null;
   raceEnded: boolean;
+  trafficSim: RoomTrafficSimulation | null;
 }
 
 interface LobbyRoomSummary {
@@ -127,6 +138,7 @@ function sanitizeMapId(rawMap: unknown): MapId {
     .slice(0, 32);
   if (cleaned === 'mountain_pass') return 'mountain';
   if (cleaned === 'nightcity') return 'night_city';
+  if (cleaned === 'endlesshighway' || cleaned === 'highway') return 'endless_highway';
   if (VALID_MAP_IDS.has(cleaned as MapId)) {
     return cleaned as MapId;
   }
@@ -263,6 +275,7 @@ function getDefaultSpawnForMap(mapId: MapId): { x: number; y: number; z: number 
   if (mapId === 'drag') return { x: 0, y: 0.04, z: -12 };
   if (mapId === 'mulsanne') return { x: 0, y: 0.04, z: -16 };
   if (mapId === 'night_city') return { x: 0, y: 0.04, z: -14 };
+  if (mapId === 'endless_highway') return { x: 0, y: 0.04, z: -12 };
   return { x: 0, y: 0.04, z: -40 };
 }
 
@@ -327,18 +340,23 @@ function areAllPlayersFinished(room: RoomState): boolean {
   return true;
 }
 
-function sanitizeDriftScore(rawScore: unknown): number {
+function sanitizeDriftScore(rawScore: unknown, mapId?: MapId): number {
   const num = Number(rawScore);
   if (!Number.isFinite(num)) return 0;
-  return Math.min(MAX_DRIFT_RINGS * DRIFT_RING_POINTS, Math.max(0, Math.round(num)));
+  const maxScore =
+    mapId === 'endless_highway'
+      ? MAX_HIGHWAY_NEAR_MISS_SCORE
+      : MAX_DRIFT_RINGS * DRIFT_RING_POINTS;
+  return Math.min(maxScore, Math.max(0, Math.round(num)));
 }
 
-function sanitizeDriftRings(rawRings: unknown, fallbackScore: number): number {
+function sanitizeDriftRings(rawRings: unknown, fallbackScore: number, mapId?: MapId): number {
+  const maxCount = mapId === 'endless_highway' ? 999 : MAX_DRIFT_RINGS;
   const num = Number(rawRings);
   if (Number.isFinite(num)) {
-    return Math.min(MAX_DRIFT_RINGS, Math.max(0, Math.round(num)));
+    return Math.min(maxCount, Math.max(0, Math.round(num)));
   }
-  return Math.min(MAX_DRIFT_RINGS, Math.max(0, Math.floor(fallbackScore / DRIFT_RING_POINTS)));
+  return Math.min(maxCount, Math.max(0, Math.floor(fallbackScore / DRIFT_RING_POINTS)));
 }
 
 function buildRaceResults(room: RoomState): RaceEndedResultItem[] {
@@ -348,8 +366,8 @@ function buildRaceResults(room: RoomState): RaceEndedResultItem[] {
     const finished = Boolean(p.finished);
     const finishTimeMs =
       finished && typeof p.finishTimeMs === 'number' ? p.finishTimeMs : null;
-    const driftScore = sanitizeDriftScore(p.driftScore);
-    const driftRings = sanitizeDriftRings(p.driftRings, driftScore);
+    const driftScore = sanitizeDriftScore(p.driftScore, room.mapId);
+    const driftRings = sanitizeDriftRings(p.driftRings, driftScore, room.mapId);
     const finishTimeSec = finishTimeMs !== null ? finishTimeMs / 1000 : null;
     const timeScore =
       finishTimeSec !== null ? Math.max(500, Math.round(10000 - finishTimeSec * 50)) : 0;
@@ -456,6 +474,8 @@ function leaveCurrentRoom(socket: Socket, io?: Server): void {
     room.players.delete(socket.id);
     if (room.players.size === 0) {
       clearRoomRaceTimer(room);
+      room.trafficSim?.reset();
+      room.trafficSim = null;
       rooms.delete(roomId);
     } else {
       let newHostId: string | null = null;
@@ -618,6 +638,7 @@ async function startServer(): Promise<void> {
           raceEndDeadlineMs: null,
           raceEndTimer: null,
           raceEnded: false,
+          trafficSim: mapId === 'endless_highway' ? new RoomTrafficSimulation() : null,
         };
         rooms.set(targetRoomId, room);
       } else {
@@ -643,12 +664,13 @@ async function startServer(): Promise<void> {
           }
         } else {
           room = findJoinableRoom();
+          const fallbackMapId = sanitizeMapId(payload.mapId);
           if (!room) {
             const newId = generateRoomCode();
             room = {
               id: newId,
               mode: 'FREE_ROAM',
-              mapId: sanitizeMapId(payload.mapId),
+              mapId: fallbackMapId,
               status: 'FREE_ROAM',
               hostId: socket.id,
               players: new Map(),
@@ -658,6 +680,8 @@ async function startServer(): Promise<void> {
               raceEndDeadlineMs: null,
               raceEndTimer: null,
               raceEnded: false,
+              trafficSim:
+                fallbackMapId === 'endless_highway' ? new RoomTrafficSimulation() : null,
             };
             rooms.set(newId, room);
           }
@@ -725,6 +749,7 @@ async function startServer(): Promise<void> {
       if (room.hostId !== socket.id) return;
 
       clearRoomRaceTimer(room);
+      room.trafficSim?.reset();
       room.status = 'RACING';
       room.raceEnded = false;
       room.firstFinisherId = null;
@@ -732,10 +757,14 @@ async function startServer(): Promise<void> {
       room.raceEndDeadlineMs = null;
       room.raceStartAtMs = Date.now() + 3000;
 
+      const spawn = getDefaultSpawnForMap(room.mapId);
       const slots: Record<string, number> = {};
       let idx = 0;
       for (const [playerId, player] of room.players.entries()) {
         player.slot = idx;
+        player.x = spawn.x;
+        player.y = spawn.y;
+        player.z = spawn.z;
         player.progress = 0;
         player.finished = false;
         player.finishTimeMs = null;
@@ -766,6 +795,7 @@ async function startServer(): Promise<void> {
       if (room.hostId !== socket.id) return;
 
       clearRoomRaceTimer(room);
+      room.trafficSim?.reset();
       room.status = 'WAITING';
       room.raceEnded = false;
       room.raceStartAtMs = null;
@@ -879,15 +909,24 @@ async function startServer(): Promise<void> {
             }
           }
           if (raceStarted && rawDriftScore !== undefined) {
-            const nextDriftScore = sanitizeDriftScore(rawDriftScore);
+            const nextDriftScore = sanitizeDriftScore(rawDriftScore, room.mapId);
             if (nextDriftScore >= player.driftScore) {
               player.driftScore = nextDriftScore;
-              player.driftRings = sanitizeDriftRings(rawDriftRings, nextDriftScore);
+              player.driftRings = sanitizeDriftRings(rawDriftRings, nextDriftScore, room.mapId);
             }
           }
         }
-      } else if (typeof rawProgress === 'number' && Number.isFinite(rawProgress)) {
-        player.progress = round4(rawProgress);
+      } else {
+        if (typeof rawProgress === 'number' && Number.isFinite(rawProgress)) {
+          player.progress = round4(rawProgress);
+        }
+        if (rawDriftScore !== undefined) {
+          const nextDriftScore = sanitizeDriftScore(rawDriftScore, room.mapId);
+          if (nextDriftScore >= player.driftScore) {
+            player.driftScore = nextDriftScore;
+            player.driftRings = sanitizeDriftRings(rawDriftRings, nextDriftScore, room.mapId);
+          }
+        }
       }
 
       socket.to(roomId).emit('player_moved', [
@@ -942,9 +981,9 @@ async function startServer(): Promise<void> {
       }
 
       if (data?.driftScore !== undefined) {
-        const reportedDrift = sanitizeDriftScore(data.driftScore);
+        const reportedDrift = sanitizeDriftScore(data.driftScore, room.mapId);
         player.driftScore = Math.max(player.driftScore, reportedDrift);
-        player.driftRings = sanitizeDriftRings(data.driftRings, player.driftScore);
+        player.driftRings = sanitizeDriftRings(data.driftRings, player.driftScore, room.mapId);
       }
 
       const finishTimeSec = player.finishTimeMs / 1000;
@@ -1015,9 +1054,54 @@ async function startServer(): Promise<void> {
       });
     });
 
+    socket.on('npc_hit', (payload: Record<string, unknown> | undefined) => {
+      const roomId = socket.data.roomId as string | undefined;
+      if (!roomId || !payload || typeof payload !== 'object') return;
+      const room = rooms.get(roomId);
+      if (!room || !room.trafficSim) return;
+      const npcId = Math.round(Number(payload.npcId));
+      if (!Number.isFinite(npcId)) return;
+      room.trafficSim.applyHit(
+        npcId,
+        Number(payload.pushX) || 0,
+        Number(payload.pushZ) || 0,
+        Number(payload.impactSpeed) || 0
+      );
+    });
+
     socket.on('disconnect', () => {
       leaveCurrentRoom(socket, io);
     });
+  });
+
+  // Vòng lặp mô phỏng Dynamic Traffic Bubbles (20Hz) cho các phòng dùng bản đồ endless_highway
+  let lastTrafficTickMs = Date.now();
+  const trafficInterval = setInterval(() => {
+    const nowMs = Date.now();
+    const dt = Math.min(0.1, Math.max(0.01, (nowMs - lastTrafficTickMs) / 1000));
+    lastTrafficTickMs = nowMs;
+
+    for (const room of rooms.values()) {
+      if (room.mapId !== 'endless_highway' || !room.trafficSim || room.players.size === 0) {
+        continue;
+      }
+      const snapshots: Array<{ id: string; z: number }> = [];
+      for (const player of room.players.values()) {
+        snapshots.push({ id: player.id, z: player.z });
+      }
+      const protectStart =
+        room.mode === 'RACE' &&
+        (room.status === 'WAITING' ||
+          (room.raceStartAtMs !== null && nowMs < room.raceStartAtMs));
+      const perClient = room.trafficSim.step(dt, snapshots, protectStart);
+      for (const [playerId, npcs] of perClient.entries()) {
+        io.to(playerId).emit('traffic_update', npcs);
+      }
+    }
+  }, TRAFFIC_TICK_MS);
+
+  httpServer.on('close', () => {
+    clearInterval(trafficInterval);
   });
 
   if (process.env.NODE_ENV !== 'production') {

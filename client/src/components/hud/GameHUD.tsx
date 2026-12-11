@@ -97,7 +97,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {!isLobbyOpen && !isGarageOpen && !isSpectating && (
         <>
-          {isRaceMode && (
+          {(isRaceMode || roomInfo?.mapId === 'endless_highway') && (
             <div
               className={`drift-hud-card ${telemetry.isDrifting ? 'drifting' : ''}`}
               aria-live="polite"
@@ -105,7 +105,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <div className="drift-hud-top">
                 <span className="drift-hud-label">
                   <Flame size={13} />
-                  <span>ĐIỂM DRIFT</span>
+                  <span>
+                    {roomInfo?.mapId === 'endless_highway' ? 'LẠNG LÁCH' : 'ĐIỂM DRIFT'}
+                  </span>
                 </span>
                 {telemetry.isDrifting && <span className="drift-state-badge">DRIFT</span>}
               </div>
@@ -114,13 +116,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   +{telemetry.driftScore.toLocaleString('vi-VN')}
                 </span>
                 <span className="drift-hud-rings tabular-nums">
-                  {telemetry.driftRings} vòng
+                  {roomInfo?.mapId === 'endless_highway'
+                    ? `${telemetry.driftRings} lần`
+                    : `${telemetry.driftRings} vòng`}
                 </span>
               </div>
             </div>
           )}
 
-          {isRaceMode && driftNotice && (
+          {(isRaceMode || roomInfo?.mapId === 'endless_highway') && driftNotice && (
             <div
               key={driftNotice.id}
               className={`drift-notice-banner ${driftNotice.type}`}

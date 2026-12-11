@@ -120,6 +120,8 @@ export interface WorldInstance {
   getFreeRoamSpawn: () => SpawnTransform;
   getGridSpawn: (slotIndex?: number) => SpawnTransform;
   getFinishLineSpawn: (distBefore?: number) => SpawnTransform;
+  getResetSpawn?: (x: number, z: number) => SpawnTransform;
+  updateDynamicWorld?: (carX: number, carZ: number) => void;
   dispose: () => void;
 }
 

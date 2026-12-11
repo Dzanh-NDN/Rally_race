@@ -95,7 +95,7 @@ export const RaceResultModal: React.FC<RaceResultModalProps> = ({
                 <th>Hạng</th>
                 <th>Tay đua</th>
                 <th>Thời gian</th>
-                <th>Điểm Drift</th>
+                <th>{mapId === 'endless_highway' ? 'Lạng Lách' : 'Điểm Drift'}</th>
                 <th>Tổng điểm</th>
               </tr>
             </thead>
@@ -142,7 +142,9 @@ export const RaceResultModal: React.FC<RaceResultModalProps> = ({
                       <span className="race-drift-pts">
                         +{driftScore.toLocaleString('vi-VN')}
                       </span>
-                      <span className="race-drift-rings">({driftRings} vòng)</span>
+                      <span className="race-drift-rings">
+                        ({driftRings} {mapId === 'endless_highway' ? 'lần' : 'vòng'})
+                      </span>
                     </td>
                     <td className="race-result-total-cell tabular-nums">
                       <span className="race-total-score">

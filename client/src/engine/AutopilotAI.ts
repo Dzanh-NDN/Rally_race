@@ -44,6 +44,7 @@ const CRUISE_SPEED: Record<string, number> = {
   drag: 95,
   mulsanne: 86,
   night_city: 52,
+  endless_highway: 72,
 };
 
 const AUTOPILOT_CANCEL_ACTIONS: KeyAction[] = [
@@ -239,9 +240,18 @@ export class AutopilotAI {
 
     // 1. Pure pursuit tới waypoint tâm đường phía trước
     const lookAhead = THREE.MathUtils.clamp(9 + v * 0.5, 10, 60);
-    const target = waypoints[sampleIndex(world, waypoints, s0 + lookAhead)].p;
-    const dx = target.x - motion.x;
-    const dz = target.z - motion.z;
+    let targetX: number;
+    let targetZ: number;
+    if (world.mapId === 'endless_highway') {
+      targetX = 0;
+      targetZ = motion.z + lookAhead;
+    } else {
+      const target = waypoints[sampleIndex(world, waypoints, s0 + lookAhead)].p;
+      targetX = target.x;
+      targetZ = target.z;
+    }
+    const dx = targetX - motion.x;
+    const dz = targetZ - motion.z;
     const forwardComp = dx * fx + dz * fz;
     const lateralComp = -dx * fz + dz * fx;
     const alpha = Math.atan2(lateralComp, forwardComp);
@@ -287,7 +297,7 @@ export class AutopilotAI {
     if (Math.abs(alpha) > 1.2) vPlan = Math.min(vPlan, 7);
     else if (Math.abs(alpha) > 0.9) vPlan = Math.min(vPlan, 12);
 
-    if (world.isOpenTrack && info.u > world.finishU) {
+    if (world.isOpenTrack && world.mapId !== 'endless_highway' && info.u > world.finishU) {
       const remaining = (1 - info.u) * length;
       const vEnd = Math.sqrt(2 * END_BRAKE_DECEL * Math.max(0, remaining - 12));
       vPlan = Math.min(vPlan, vEnd);

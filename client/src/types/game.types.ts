@@ -8,7 +8,23 @@ export type CameraMode = 0 | 1 | 2;
 export type RoomAction = 'join' | 'create';
 export type ToastType = 'join' | 'leave' | 'host';
 export type RaceEndReason = 'timeout' | 'all_finished';
-export type MapId = 'mountain' | 'circuit' | 'drag' | 'mulsanne' | 'night_city';
+export type MapId =
+  | 'mountain'
+  | 'circuit'
+  | 'drag'
+  | 'mulsanne'
+  | 'night_city'
+  | 'endless_highway';
+
+export type TrafficNpcTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  0 | 1,
+  -1 | 0 | 1,
+];
 
 export interface MapDefinition {
   id: MapId;
@@ -48,6 +64,12 @@ export const MAP_CATALOG: MapDefinition[] = [
     shortDesc: 'Đường phố đêm thẳng tắp, ngã tư 90° chốt rào sáng đèn & cao ốc.',
     tag: 'Night City',
   },
+  {
+    id: 'endless_highway',
+    name: 'Cao Tốc Vô Tận',
+    shortDesc: 'Cao tốc 5 làn bất tận, xe NPC chuyển làn bật xi-nhan & thưởng lạng lách.',
+    tag: '5-Lane Traffic',
+  },
 ];
 
 export const MAP_LABELS: Record<string, string> = {
@@ -57,6 +79,7 @@ export const MAP_LABELS: Record<string, string> = {
   drag: 'Đường Đua Thẳng 3000m',
   mulsanne: 'Đường Đua Mulsanne',
   night_city: 'Đêm Thành Phố',
+  endless_highway: 'Cao Tốc Vô Tận',
 };
 
 export function normalizeMapId(raw?: string | null): MapId {
@@ -65,6 +88,7 @@ export function normalizeMapId(raw?: string | null): MapId {
   if (val === 'drag') return 'drag';
   if (val === 'mulsanne') return 'mulsanne';
   if (val === 'night_city' || val === 'nightcity') return 'night_city';
+  if (val === 'endless_highway' || val === 'endlesshighway') return 'endless_highway';
   return 'mountain';
 }
 

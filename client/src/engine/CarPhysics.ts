@@ -121,6 +121,15 @@ export interface CarController {
   getNetworkState: () => CarNetworkState;
   /** Trạng thái chuyển động hiện tại (dùng cho Autopilot). */
   getMotion: () => CarMotion;
+  getDimensions: () => { halfW: number; halfL: number };
+  getVelocity: () => { vx: number; vz: number };
+  applyCollisionImpulse: (
+    nx: number,
+    nz: number,
+    penetration: number,
+    otherVx: number,
+    otherVz: number
+  ) => number;
   /** Cộng thêm `kmh` km/h vào vận tốc theo hướng xe (admin test nhanh). */
   boostSpeed: (kmh?: number) => void;
   update: (dt: number, controls: CarInputProvider) => CarUpdateResult;
@@ -959,6 +968,58 @@ export function createCar(
     return motionPool;
   }
 
+  function getDimensions(): { halfW: number; halfL: number } {
+    return { halfW: meshParts.bodyHalfW, halfL: meshParts.bodyHalfL };
+  }
+
+  function getVelocity(): { vx: number; vz: number } {
+    return { vx, vz };
+  }
+
+  function applyCollisionImpulse(
+    nx: number,
+    nz: number,
+    penetration: number,
+    otherVx: number,
+    otherVz: number
+  ): number {
+    const adminNow =
+      typeof window !== 'undefined' && window.adminState?.isUnlocked ? window.adminState : null;
+    if (adminNow?.noclip) return 0;
+
+    car.position.x += nx * (penetration + 0.04);
+    car.position.z += nz * (penetration + 0.04);
+
+    const relVn = (vx - otherVx) * nx + (vz - otherVz) * nz;
+    if (relVn >= 0) return 0;
+
+    const impactSpeed = -relVn;
+    const restitution = 0.28;
+    const tx = -nz;
+    const tz = nx;
+    const relVt = (vx - otherVx) * tx + (vz - otherVz) * tz;
+
+    const newVn = impactSpeed * restitution;
+    const newVt = relVt * 0.72;
+    vx = otherVx + nx * newVn + tx * newVt;
+    vz = otherVz + nz * newVn + tz * newVt;
+    prevVFwd = vx * Math.sin(car.rotation.y) + vz * Math.cos(car.rotation.y);
+
+    if (impactSpeed > 1.5) {
+      const rpmDrop = THREE.MathUtils.clamp(impactSpeed / 16, 0.15, 0.75);
+      rpm = Math.max(1000, rpm * (1 - rpmDrop));
+      const shakeLvl = THREE.MathUtils.clamp(impactSpeed / 14, 0.18, 1.0);
+      state.crashShake = Math.max(state.crashShake, shakeLvl);
+      joltPitch += -nz * 0.09 * shakeLvl;
+      joltRoll += nx * 0.09 * shakeLvl;
+      joltY = -0.06 * shakeLvl;
+      for (let p = 0; p < 4; p++) {
+        spawnDust(car.position.x - nx * 1.1, car.position.y + 0.3, car.position.z - nz * 1.1, nx * 5, nz * 5);
+      }
+    }
+    return impactSpeed;
+  }
+
   function boostSpeed(kmh = 80): void {
     const dv = Math.max(0, Number(kmh) || 0) / 3.6;
     if (dv <= 0) return;
@@ -1033,6 +1094,9 @@ export function createCar(
       return netStatePool;
     },
     getMotion,
+    getDimensions,
+    getVelocity,
+    applyCollisionImpulse,
     boostSpeed,
     update,
     dispose,
