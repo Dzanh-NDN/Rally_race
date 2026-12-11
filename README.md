@@ -1,20 +1,5 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
 
-# Run and deploy your AI Studio app
+🏎️ Đèo Núi Rally 3D (Rally Race 3D)
 
-This contains everything you need to run your app locally.
-
-View your app in AI Studio: https://ai.studio/apps/0e0bb150-d819-4b8e-9664-4fbcc6c4d0cc
-
-## Run Locally
-
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Trò chơi đua xe 3D trực tuyến đa người chơi (Multiplayer) trên nền tảng Web, kết hợp giữa phong cách đồ họa Low Poly tinh gọn và cơ chế vật lý lái xe chân thực.
+🌐 Trải nghiệm trực tiếp: rally-race.vercel.app
