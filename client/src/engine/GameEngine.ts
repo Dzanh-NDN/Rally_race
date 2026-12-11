@@ -263,6 +263,9 @@ export class GameEngine {
     this.sun = new THREE.DirectionalLight(0xfff1d0, 1.05);
     this.sun.castShadow = this.graphicsSettings.shadows;
     this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0005;
+    this.sun.shadow.normalBias = 0.02;
+    this.sun.shadow.radius = 2;
     Object.assign(this.sun.shadow.camera, {
       left: -45,
       right: 45,
@@ -726,8 +729,22 @@ export class GameEngine {
     }
 
     this.carCtrl.setDynamicLightsEnabled(this.graphicsSettings.dynamicLights);
+    this.carCtrl.setGraphicsQuality(this.graphicsSettings);
+    this.world.setGraphicsQuality?.(this.graphicsSettings);
     this.socketService?.setDynamicLightsEnabled(this.graphicsSettings.dynamicLights);
+    this.applyEnvironmentIntensity();
     this.applyRenderDistanceAndFog();
+  }
+
+  private applyEnvironmentIntensity(): void {
+    const isLow = this.graphicsSettings.preset === 'low';
+    if (this.currentMapId === 'night_city') {
+      this.scene.environmentIntensity = isLow ? 0.18 : 0.42;
+    } else if (this.currentMapId === 'endless_highway') {
+      this.scene.environmentIntensity = isLow ? 0.24 : 0.55;
+    } else {
+      this.scene.environmentIntensity = isLow ? 0.34 : 0.72;
+    }
   }
 
   private applyMapAtmosphere(): void {
@@ -742,12 +759,7 @@ export class GameEngine {
     this.hemiLight.intensity = atmo.ambientIntensity;
     this.sun.color.setHex(atmo.sunColor);
     this.sun.intensity = atmo.sunIntensity;
-    this.scene.environmentIntensity =
-      this.currentMapId === 'night_city'
-        ? 0.28
-        : this.currentMapId === 'endless_highway'
-          ? 0.44
-          : 0.62;
+    this.applyEnvironmentIntensity();
     this.applyRenderDistanceAndFog();
   }
 
@@ -760,6 +772,7 @@ export class GameEngine {
     this.driftRingManager.attachWorld(this.scene, this.world);
     this.trafficManager.setEnabled(nextMapId === 'endless_highway');
     this.applyMapAtmosphere();
+    this.world.setGraphicsQuality?.(this.graphicsSettings);
   }
 
   private setPhase(nextPhase: ScreenPhase): void {

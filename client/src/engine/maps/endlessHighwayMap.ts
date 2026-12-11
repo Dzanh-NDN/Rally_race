@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GraphicsSettings } from '../../types/game.types';
 import {
   CurveSample,
   MapAtmosphereConfig,
@@ -10,7 +11,11 @@ import {
   WorldInstance,
   buildCheckerLine,
   buildGantryArch,
+  createBeveledCurbGeometry,
+  createCorrugatedGuardrailGeometry,
+  createManholeTexture,
   createSignTexture,
+  createZzzNeonSignTexture,
   disposeGroupResources,
   mergeColored,
   mulberry32,
@@ -26,17 +31,17 @@ const RECYCLE_BEHIND_DIST = 150;
 const RECYCLE_AHEAD_DIST = 760;
 
 const HIGHWAY_ATMOSPHERE: MapAtmosphereConfig = {
-  skyColor: 0x87ceeb,
+  skyColor: 0x0b1224,
   fogConfig: {
-    color: 0xb8e2f8,
+    color: 0x10182e,
     density: 0.0012,
   },
   cameraFar: 950,
-  hemiSkyColor: 0xdbeeff,
-  hemiGroundColor: 0x4a5568,
-  ambientIntensity: 0.85,
-  sunColor: 0xfff8e7,
-  sunIntensity: 1.4,
+  hemiSkyColor: 0x456db8,
+  hemiGroundColor: 0x161b33,
+  ambientIntensity: 0.42,
+  sunColor: 0xc2d8ff,
+  sunIntensity: 0.54,
 };
 
 function createBuildingFacadeTexture(seed: number): THREE.CanvasTexture {
@@ -46,7 +51,7 @@ function createBuildingFacadeTexture(seed: number): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#151c2c';
+    ctx.fillStyle = '#0b101e';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     const cols = 8;
@@ -55,17 +60,19 @@ function createBuildingFacadeTexture(seed: number): THREE.CanvasTexture {
     const padY = 10;
     const cellW = (canvas.width - padX * 2) / cols;
     const cellH = (canvas.height - padY * 2) / rows;
-    const litColors = ['#ffd166', '#ffe8a3', '#8ecae6', '#ffb703'];
+    const litColors = ['#ff5500', '#d4ff00', '#00f0ff', '#f8fafc'];
 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        if (rand() < 0.48) {
-          ctx.fillStyle = rand() < 0.5 ? '#1c263b' : '#24314a';
+        if (rand() < 0.46) {
+          ctx.fillStyle = rand() < 0.5 ? '#121a2d' : '#18243d';
         } else {
           ctx.fillStyle = litColors[Math.floor(rand() * litColors.length)];
         }
-        ctx.fillRect(padX + c * cellW + 3, padY + r * cellH + 3, cellW - 6, cellH - 6);
+        ctx.fillRect(padX + c * cellW + 3, padY + r * cellH + 3, cellW - 6, cellH - 7);
       }
+      ctx.fillStyle = '#060912';
+      ctx.fillRect(0, padY + r * cellH, canvas.width, 2);
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -85,7 +92,7 @@ interface ChunkSlot {
 const GANTRY_SIGNS: Array<{ title: string; sub: string }> = [
   { title: 'CAO TỐC VÔ TẬN · 5 LÀN', sub: 'LÀN TRÁI 110-130 KM/H · LẠNG LÁCH +BONUS' },
   { title: 'GIỮ KHOẢNG CÁCH AN TOÀN', sub: 'QUAN SÁT ĐÈN XI-NHAN CHUYỂN LÀN' },
-  { title: 'ENDLESS EXPRESSWAY · 5 LANES', sub: 'NO SPEED LIMIT · PASS WITH CARE' },
+  { title: 'ENDLESS EXPRESSWAY · 5 LANES', sub: 'NEW ERIDU OUTER RING · PASS WITH CARE' },
   { title: 'TRẠM QUAN SÁT CAO TỐC', sub: 'NEAR-MISS >120 KM/H · +250 PTS' },
   { title: 'ĐẠI LỘ XUYÊN ĐÊM', sub: 'CHÚ Ý XE TẢI THÙNG LÀN PHẢI' },
 ];
@@ -94,6 +101,7 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   const root = new THREE.Group();
   scene.add(root);
   const textures: THREE.Texture[] = [];
+  const lowQualityHiddenObjects: THREE.Object3D[] = [];
 
   const START_Z = 0;
   const FINISH_Z = 5000;
@@ -229,13 +237,20 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   // =========================================================================
   const dummy = new THREE.Object3D();
   const tempColor = new THREE.Color();
+  const hazardYellowColor = new THREE.Color(0xfacc15);
+  const hazardDarkColor = new THREE.Color(0x1f2738);
+  const zzzCrownColors = [
+    new THREE.Color(0xff5500),
+    new THREE.Color(0xd4ff00),
+    new THREE.Color(0x00f0ff),
+  ];
 
   // 1. Mặt đường nhựa 5 làn (10 chunks)
   const asphaltGeo = new THREE.BoxGeometry(HIGHWAY_HALF * 2, 0.08, CHUNK_LEN);
   const asphaltMat = new THREE.MeshStandardMaterial({
-    color: 0x222732,
-    roughness: 0.78,
-    metalness: 0.08,
+    color: 0x1c2230,
+    roughness: 0.56,
+    metalness: 0.16,
     flatShading: true,
   });
   const asphaltInst = new THREE.InstancedMesh(asphaltGeo, asphaltMat, CHUNK_COUNT);
@@ -243,11 +258,13 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   asphaltInst.frustumCulled = false;
   root.add(asphaltInst);
 
-  // 2. Nền đất / thành phố hai bên cao tốc (20 strips: trái + phải cho 10 chunks)
+  // 2. Nền đất / thành phố hai bên cao tốc
   const groundStripW = 220;
   const groundStripGeo = new THREE.BoxGeometry(groundStripW, 0.2, CHUNK_LEN);
-  const groundStripMat = new THREE.MeshLambertMaterial({
-    color: 0x1a2230,
+  const groundStripMat = new THREE.MeshStandardMaterial({
+    color: 0x121827,
+    roughness: 0.9,
+    metalness: 0.05,
     flatShading: true,
   });
   const groundInst = new THREE.InstancedMesh(groundStripGeo, groundStripMat, CHUNK_COUNT * 2);
@@ -255,18 +272,46 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   groundInst.frustumCulled = false;
   root.add(groundInst);
 
-  // 3. Vạch kẻ biên liên tục trái/phải (20 instances)
+  // 3. Vạch kẻ biên liên tục trái/phải & lề vát cạnh ZZZ (beveled curbs)
   const edgeLineGeo = new THREE.BoxGeometry(0.28, 0.02, CHUNK_LEN);
-  const yellowLineMat = new THREE.MeshBasicMaterial({ color: 0xffc300 });
+  const yellowLineMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    emissive: 0x854d0e,
+    emissiveIntensity: 0.24,
+    roughness: 0.42,
+  });
   const edgeLineInst = new THREE.InstancedMesh(edgeLineGeo, yellowLineMat, CHUNK_COUNT * 2);
   edgeLineInst.frustumCulled = false;
   root.add(edgeLineInst);
 
-  // 4. Vạch kẻ phân làn đứt đoạn cho 5 làn (4 vạch chia x 5 vạch/chunk x 10 chunks = 200 instances)
+  const CURBS_PER_SIDE_CHUNK = 10;
+  const curbSegLen = CHUNK_LEN / CURBS_PER_SIDE_CHUNK - 0.04;
+  const curbGeo = createBeveledCurbGeometry(0.46, 0.2, curbSegLen);
+  const curbMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.54,
+    metalness: 0.15,
+    flatShading: true,
+  });
+  const curbInst = new THREE.InstancedMesh(
+    curbGeo,
+    curbMat,
+    CHUNK_COUNT * 2 * CURBS_PER_SIDE_CHUNK
+  );
+  curbInst.receiveShadow = true;
+  curbInst.frustumCulled = false;
+  root.add(curbInst);
+
+  // 4. Vạch kẻ phân làn đứt đoạn & nắp cống làn khẩn cấp
   const LANE_DIVIDERS = [5.85, 1.95, -1.95, -5.85];
   const DASHES_PER_CHUNK = 5;
   const dashGeo = new THREE.BoxGeometry(0.18, 0.02, 7.5);
-  const whiteLineMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9 });
+  const whiteLineMat = new THREE.MeshStandardMaterial({
+    color: 0xf1f5f9,
+    emissive: 0x334155,
+    emissiveIntensity: 0.14,
+    roughness: 0.4,
+  });
   const dashInst = new THREE.InstancedMesh(
     dashGeo,
     whiteLineMat,
@@ -275,14 +320,37 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   dashInst.frustumCulled = false;
   root.add(dashInst);
 
-  // 5. Dải phân cách cứng hai bên rìa (4 đoạn 25m x 2 bên x 10 chunks = 80 instances)
+  const MANHOLES_PER_CHUNK = 3;
+  const manholeTex = createManholeTexture();
+  textures.push(manholeTex);
+  const manholeGeo = new THREE.CircleGeometry(0.48, 12);
+  manholeGeo.rotateX(-Math.PI / 2);
+  const manholeMat = new THREE.MeshStandardMaterial({
+    map: manholeTex,
+    roughness: 0.3,
+    metalness: 0.72,
+  });
+  const manholeInst = new THREE.InstancedMesh(
+    manholeGeo,
+    manholeMat,
+    CHUNK_COUNT * MANHOLES_PER_CHUNK
+  );
+  manholeInst.receiveShadow = true;
+  manholeInst.frustumCulled = false;
+  root.add(manholeInst);
+  lowQualityHiddenObjects.push(manholeInst);
+
+  // 5. Rào chắn kim loại phản quang W-beam hai bên rìa
   const BARRIER_SEGS_PER_SIDE = 4;
   const barrierSegLen = CHUNK_LEN / BARRIER_SEGS_PER_SIDE;
-  const barrierGeo = mergeColored([
-    { geo: new THREE.BoxGeometry(0.62, 0.88, barrierSegLen).translate(0, 0.44, 0), color: 0x9aa4b2 },
-    { geo: new THREE.BoxGeometry(0.7, 0.2, barrierSegLen).translate(0, 0.94, 0), color: 0xef4444 },
-  ]);
-  const barrierMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  const barrierGeo = createCorrugatedGuardrailGeometry(barrierSegLen);
+  const barrierMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.22,
+    metalness: 0.8,
+    envMapIntensity: 1.0,
+    flatShading: true,
+  });
   const barrierInst = new THREE.InstancedMesh(
     barrierGeo,
     barrierMat,
@@ -293,13 +361,33 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   barrierInst.frustumCulled = false;
   root.add(barrierInst);
 
+  const reflectorGeo = new THREE.BoxGeometry(0.18, 0.14, 0.42);
+  const reflectorMat = new THREE.MeshStandardMaterial({
+    color: 0xff5500,
+    emissive: 0xff5500,
+    emissiveIntensity: 1.4,
+    roughness: 0.25,
+  });
+  const reflectorInst = new THREE.InstancedMesh(
+    reflectorGeo,
+    reflectorMat,
+    CHUNK_COUNT * 2 * BARRIER_SEGS_PER_SIDE
+  );
+  reflectorInst.frustumCulled = false;
+  root.add(reflectorInst);
+
   // 6. Cột đèn cao tốc (2 vị trí/chunk x 2 bên x 10 chunks = 40 instances)
   const POLES_PER_CHUNK_SIDE = 2;
   const poleBodyGeo = mergeColored([
-    { geo: new THREE.CylinderGeometry(0.14, 0.22, 9.6, 5).translate(0, 4.8, 0), color: 0x475569 },
-    { geo: new THREE.BoxGeometry(2.6, 0.2, 0.36).translate(1.15, 9.6, 0), color: 0x334155 },
+    { geo: new THREE.CylinderGeometry(0.14, 0.22, 9.6, 6).translate(0, 4.8, 0), color: 0x3b485e },
+    { geo: new THREE.BoxGeometry(2.6, 0.2, 0.36).translate(1.15, 9.6, 0), color: 0x242e42 },
   ]);
-  const poleBodyMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  const poleBodyMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.42,
+    metalness: 0.65,
+    flatShading: true,
+  });
   const poleInst = new THREE.InstancedMesh(
     poleBodyGeo,
     poleBodyMat,
@@ -313,7 +401,7 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   const lampHeadMat = new THREE.MeshStandardMaterial({
     color: 0xffedd5,
     emissive: 0xffb703,
-    emissiveIntensity: 2.4,
+    emissiveIntensity: 2.3,
     roughness: 0.2,
   });
   const lampHeadInst = new THREE.InstancedMesh(
@@ -327,12 +415,17 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   // 7. Biển báo trên cao (5 cổng gantry tái sử dụng mỗi 200m)
   const GANTRY_COUNT = 5;
   const gantryFrameGeo = mergeColored([
-    { geo: new THREE.BoxGeometry(0.7, 7.6, 0.7).translate(-(HIGHWAY_HALF + 1.5), 3.8, 0), color: 0x334155 },
-    { geo: new THREE.BoxGeometry(0.7, 7.6, 0.7).translate(HIGHWAY_HALF + 1.5, 3.8, 0), color: 0x334155 },
-    { geo: new THREE.BoxGeometry(HIGHWAY_HALF * 2 + 3.8, 0.58, 0.65).translate(0, 7.5, 0), color: 0x475569 },
-    { geo: new THREE.BoxGeometry(14.6, 2.2, 0.3).translate(0, 6.4, 0), color: 0x1e293b },
+    { geo: new THREE.BoxGeometry(0.7, 7.6, 0.7).translate(-(HIGHWAY_HALF + 1.5), 3.8, 0), color: 0x2a3448 },
+    { geo: new THREE.BoxGeometry(0.7, 7.6, 0.7).translate(HIGHWAY_HALF + 1.5, 3.8, 0), color: 0x2a3448 },
+    { geo: new THREE.BoxGeometry(HIGHWAY_HALF * 2 + 3.8, 0.58, 0.65).translate(0, 7.5, 0), color: 0x3f4c66 },
+    { geo: new THREE.BoxGeometry(14.6, 2.2, 0.3).translate(0, 6.4, 0), color: 0x161d2e },
   ]);
-  const gantryFrameMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  const gantryFrameMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.48,
+    metalness: 0.55,
+    flatShading: true,
+  });
   const gantryInst = new THREE.InstancedMesh(gantryFrameGeo, gantryFrameMat, GANTRY_COUNT);
   gantryInst.castShadow = true;
   gantryInst.frustumCulled = false;
@@ -342,9 +435,15 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   const gantryFaces: THREE.Mesh[] = [];
   for (let i = 0; i < GANTRY_COUNT; i++) {
     const spec = GANTRY_SIGNS[i % GANTRY_SIGNS.length];
-    const tex = createSignTexture(spec.title, spec.sub, '#0b1b33', '#ffffff', '#ffb703');
+    const tex = createSignTexture(spec.title, spec.sub, '#070c1a', '#d4ff00', '#ff5500');
     textures.push(tex);
-    const mat = new THREE.MeshLambertMaterial({ map: tex, flatShading: true });
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      emissive: 0xffffff,
+      emissiveMap: tex,
+      emissiveIntensity: 0.65,
+      roughness: 0.3,
+    });
     const face = new THREE.Mesh(gantryFaceGeo, mat);
     face.rotation.y = Math.PI;
     face.position.set(0, 6.4, -1000);
@@ -352,32 +451,131 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
     gantryFaces.push(face);
   }
 
-  // 8. Tòa nhà thành phố & đồi núi hai bên lướt qua (InstancedMesh)
-  const BUILDINGS_PER_CHUNK = 14;
-  const buildingGeo = new THREE.BoxGeometry(1, 1, 1);
+  // 8. Kiến trúc tòa nhà đô thị đa tầng hai bên cao tốc (InstancedMesh pools, 0 allocation)
+  const BUILDINGS_PER_CHUNK = 10;
+  const TOTAL_BUILDINGS = CHUNK_COUNT * BUILDINGS_PER_CHUNK;
+  const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+
   const buildingTex = createBuildingFacadeTexture(4242);
   textures.push(buildingTex);
   const buildingMat = new THREE.MeshStandardMaterial({
     map: buildingTex,
-    roughness: 0.72,
-    metalness: 0.15,
-    emissive: 0xffe4a0,
+    roughness: 0.15,
+    metalness: 0.8,
+    envMapIntensity: 1.05,
+    emissive: 0xffffff,
     emissiveMap: buildingTex,
-    emissiveIntensity: 0.35,
+    emissiveIntensity: 0.65,
   });
-  const buildingInst = new THREE.InstancedMesh(
-    buildingGeo,
-    buildingMat,
-    CHUNK_COUNT * BUILDINGS_PER_CHUNK
-  );
-  buildingInst.castShadow = false;
+  const buildingInst = new THREE.InstancedMesh(unitBoxGeo, buildingMat, TOTAL_BUILDINGS);
   buildingInst.receiveShadow = true;
   buildingInst.frustumCulled = false;
   root.add(buildingInst);
 
+  const podiumMat = new THREE.MeshStandardMaterial({
+    color: 0x1b2233,
+    roughness: 0.72,
+    metalness: 0.28,
+    flatShading: true,
+  });
+  const podiumInst = new THREE.InstancedMesh(unitBoxGeo, podiumMat, TOTAL_BUILDINGS);
+  podiumInst.receiveShadow = true;
+  podiumInst.frustumCulled = false;
+  root.add(podiumInst);
+
+  const awningMat = new THREE.MeshStandardMaterial({
+    color: 0x111726,
+    roughness: 0.44,
+    metalness: 0.55,
+    flatShading: true,
+  });
+  const awningInst = new THREE.InstancedMesh(unitBoxGeo, awningMat, TOTAL_BUILDINGS);
+  awningInst.frustumCulled = false;
+  root.add(awningInst);
+
+  const crownMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xffffff,
+    emissiveIntensity: 1.15,
+    roughness: 0.25,
+    flatShading: true,
+  });
+  const crownInst = new THREE.InstancedMesh(unitBoxGeo, crownMat, TOTAL_BUILDINGS);
+  crownInst.frustumCulled = false;
+  root.add(crownInst);
+
+  const pilasterMat = new THREE.MeshStandardMaterial({
+    color: 0x26324a,
+    roughness: 0.62,
+    metalness: 0.35,
+    flatShading: true,
+  });
+  const pilasterInst = new THREE.InstancedMesh(unitBoxGeo, pilasterMat, TOTAL_BUILDINGS * 4);
+  pilasterInst.frustumCulled = false;
+  root.add(pilasterInst);
+  lowQualityHiddenObjects.push(pilasterInst);
+
+  const corniceInst = new THREE.InstancedMesh(unitBoxGeo, podiumMat, TOTAL_BUILDINGS * 2);
+  corniceInst.frustumCulled = false;
+  root.add(corniceInst);
+  lowQualityHiddenObjects.push(corniceInst);
+
+  const rooftopMat = new THREE.MeshStandardMaterial({
+    color: 0x141b2b,
+    roughness: 0.72,
+    metalness: 0.3,
+    flatShading: true,
+  });
+  const rooftopInst = new THREE.InstancedMesh(unitBoxGeo, rooftopMat, TOTAL_BUILDINGS * 2);
+  rooftopInst.frustumCulled = false;
+  root.add(rooftopInst);
+  lowQualityHiddenObjects.push(rooftopInst);
+
+  const neonHorizTex = createZzzNeonSignTexture(
+    'NEW ERIDU',
+    'EXPRESSWAY SECTOR · 24H',
+    '#090e1c',
+    '#ff5500',
+    '#d4ff00',
+    false
+  );
+  const neonVertTex = createZzzNeonSignTexture(
+    'NITRO',
+    'HOLLOW RUN',
+    '#09111e',
+    '#00f0ff',
+    '#d4ff00',
+    true
+  );
+  textures.push(neonHorizTex, neonVertTex);
+
+  const neonHorizMat = new THREE.MeshStandardMaterial({
+    map: neonHorizTex,
+    emissive: 0xffffff,
+    emissiveMap: neonHorizTex,
+    emissiveIntensity: 1.4,
+    roughness: 0.25,
+  });
+  const neonVertMat = new THREE.MeshStandardMaterial({
+    map: neonVertTex,
+    emissive: 0xffffff,
+    emissiveMap: neonVertTex,
+    emissiveIntensity: 1.5,
+    roughness: 0.25,
+  });
+  const neonPlaneGeo = new THREE.PlaneGeometry(1, 1);
+  const neonHorizInst = new THREE.InstancedMesh(neonPlaneGeo, neonHorizMat, TOTAL_BUILDINGS);
+  neonHorizInst.frustumCulled = false;
+  root.add(neonHorizInst);
+
+  const neonVertInst = new THREE.InstancedMesh(neonPlaneGeo, neonVertMat, TOTAL_BUILDINGS);
+  neonVertInst.frustumCulled = false;
+  root.add(neonVertInst);
+  lowQualityHiddenObjects.push(neonVertInst);
+
   const HILLS_PER_CHUNK = 8;
   const hillGeo = new THREE.ConeGeometry(1, 1, 5);
-  const hillMat = new THREE.MeshLambertMaterial({ color: 0x263547, flatShading: true });
+  const hillMat = new THREE.MeshLambertMaterial({ color: 0x1c273b, flatShading: true });
   const hillInst = new THREE.InstancedMesh(hillGeo, hillMat, CHUNK_COUNT * HILLS_PER_CHUNK);
   hillInst.receiveShadow = true;
   hillInst.frustumCulled = false;
@@ -385,9 +583,9 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
 
   const TREES_PER_CHUNK = 14;
   const treeGeo = mergeColored([
-    { geo: new THREE.CylinderGeometry(0.18, 0.28, 1.8, 5).translate(0, 0.9, 0), color: 0x5c4033 },
-    { geo: new THREE.ConeGeometry(1.15, 3.2, 6).translate(0, 3.0, 0), color: 0x2d5a3c },
-    { geo: new THREE.ConeGeometry(0.85, 2.4, 6).translate(0, 4.5, 0), color: 0x356b46 },
+    { geo: new THREE.CylinderGeometry(0.18, 0.28, 1.8, 5).translate(0, 0.9, 0), color: 0x4b3528 },
+    { geo: new THREE.ConeGeometry(1.15, 3.2, 6).translate(0, 3.0, 0), color: 0x204732 },
+    { geo: new THREE.ConeGeometry(0.85, 2.4, 6).translate(0, 4.5, 0), color: 0x27573d },
   ]);
   const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const treeInst = new THREE.InstancedMesh(treeGeo, treeMat, CHUNK_COUNT * TREES_PER_CHUNK);
@@ -427,7 +625,7 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   }
 
   // =========================================================================
-  // HÀM CẬP NHẬT MA TRẬN CHO 1 CHUNK KHI CUỐN CHIẾU
+  // HÀM CẬP NHẬT MA TRẬN CHO 1 CHUNK KHI CUỐN CHIẾU (ZERO GC)
   // =========================================================================
   function updateChunkSlot(slot: ChunkSlot): void {
     const sIdx = slot.slotIndex;
@@ -453,7 +651,9 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
       groundInst.setMatrixAt(sIdx * 2 + side, dummy.matrix);
     }
 
-    // 3. Vạch biên vàng trái/phải
+    // 3. Vạch biên vàng & lề đường vát cạnh 3D trái/phải
+    let curbBase = sIdx * 2 * CURBS_PER_SIDE_CHUNK;
+    const curbStep = CHUNK_LEN / CURBS_PER_SIDE_CHUNK;
     for (let side = 0; side < 2; side++) {
       const sign = side === 0 ? -1 : 1;
       dummy.position.set(sign * (HIGHWAY_HALF - 1.15), 0.048, zMid);
@@ -461,9 +661,19 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       edgeLineInst.setMatrixAt(sIdx * 2 + side, dummy.matrix);
+
+      for (let c = 0; c < CURBS_PER_SIDE_CHUNK; c++) {
+        dummy.position.set(sign * (HIGHWAY_HALF + 0.16), 0.02, z0 + (c + 0.5) * curbStep);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        curbInst.setMatrixAt(curbBase, dummy.matrix);
+        curbInst.setColorAt(curbBase, c % 2 === 0 ? hazardYellowColor : hazardDarkColor);
+        curbBase++;
+      }
     }
 
-    // 4. Vạch kẻ đứt đoạn 5 làn
+    // 4. Vạch kẻ đứt đoạn 5 làn & nắp cống
     let dashBase = sIdx * LANE_DIVIDERS.length * DASHES_PER_CHUNK;
     const dashStep = CHUNK_LEN / DASHES_PER_CHUNK;
     for (let l = 0; l < LANE_DIVIDERS.length; l++) {
@@ -477,16 +687,33 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
       }
     }
 
-    // 5. Dải phân cách cứng
+    const mhBase = sIdx * MANHOLES_PER_CHUNK;
+    for (let m = 0; m < MANHOLES_PER_CHUNK; m++) {
+      const sideSign = (m + wIdx) % 2 === 0 ? -1 : 1;
+      dummy.position.set(sideSign * (HIGHWAY_HALF - 0.65), 0.049, z0 + 16 + m * 33);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      manholeInst.setMatrixAt(mhBase + m, dummy.matrix);
+    }
+
+    // 5. Rào chắn kim loại phản quang W-beam + đèn phản quang
     let barBase = sIdx * 2 * BARRIER_SEGS_PER_SIDE;
     for (let side = 0; side < 2; side++) {
-      const bx = (side === 0 ? -1 : 1) * HIGHWAY_BARRIER_X;
+      const sign = side === 0 ? -1 : 1;
+      const bx = sign * HIGHWAY_BARRIER_X;
       for (let b = 0; b < BARRIER_SEGS_PER_SIDE; b++) {
-        dummy.position.set(bx, 0, z0 + (b + 0.5) * barrierSegLen);
+        const bz = z0 + (b + 0.5) * barrierSegLen;
+        dummy.position.set(bx, 0, bz);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        barrierInst.setMatrixAt(barBase++, dummy.matrix);
+        barrierInst.setMatrixAt(barBase, dummy.matrix);
+
+        dummy.position.set(bx - sign * 0.09, 0.68, bz);
+        dummy.updateMatrix();
+        reflectorInst.setMatrixAt(barBase, dummy.matrix);
+        barBase++;
       }
     }
 
@@ -525,32 +752,121 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
       gantryFaces[gantryIdx].position.set(0, 6.4, gz - 0.17);
     }
 
-    // 8. Scenery deterministic theo worldChunkIdx
+    // 8. Kiến trúc tòa nhà đô thị đa tầng hai bên cao tốc (deterministic, 0 GC)
     const chunkSeed = ((wIdx * 73856093) ^ 0x9e3779b9) >>> 0;
     const rng = mulberry32(chunkSeed);
 
     const bBase = sIdx * BUILDINGS_PER_CHUNK;
     for (let i = 0; i < BUILDINGS_PER_CHUNK; i++) {
+      const bIdx = bBase + i;
       const side = i % 2 === 0 ? -1 : 1;
-      const distX = HIGHWAY_HALF + 16 + rng() * 68;
-      const bz = z0 + rng() * CHUNK_LEN;
-      const bw = 9 + rng() * 14;
-      const bd = 9 + rng() * 14;
-      const bh = 16 + rng() * 46;
-      dummy.position.set(side * distX, bh * 0.5, bz);
-      dummy.rotation.set(0, (rng() - 0.5) * 0.25, 0);
-      dummy.scale.set(bw, bh, bd);
-      dummy.updateMatrix();
-      buildingInst.setMatrixAt(bBase + i, dummy.matrix);
+      const distX = HIGHWAY_HALF + 19 + rng() * 64;
+      const bx = side * distX;
+      const bz = z0 + 5 + (i / BUILDINGS_PER_CHUNK) * (CHUNK_LEN - 10) + (rng() - 0.5) * 6;
+      const bw = 11 + rng() * 12; // width facing highway
+      const bd = 11 + rng() * 12; // depth
+      const bh = 20 + rng() * 48;
+      const bYaw = (side === -1 ? Math.PI * 0.5 : -Math.PI * 0.5) + (rng() - 0.5) * 0.12;
+      const cosY = Math.cos(bYaw);
+      const sinY = Math.sin(bYaw);
 
-      tempColor.setHSL(0.58 + (rng() - 0.5) * 0.08, 0.24, 0.55 + rng() * 0.35);
-      buildingInst.setColorAt(bBase + i, tempColor);
+      const podiumH = THREE.MathUtils.clamp(bh * 0.22, 4.8, 7.6);
+      const shaftH = Math.max(8, bh - podiumH);
+
+      // Podium
+      dummy.position.set(bx, podiumH * 0.5, bz);
+      dummy.rotation.set(0, bYaw, 0);
+      dummy.scale.set(bw + 0.9, podiumH, bd + 0.9);
+      dummy.updateMatrix();
+      podiumInst.setMatrixAt(bIdx, dummy.matrix);
+
+      // Cantilevered canopy facing highway (+Z in local building space)
+      const canopyLZ = bd * 0.5 + 1.05;
+      dummy.position.set(bx + canopyLZ * sinY, podiumH + 0.2, bz + canopyLZ * cosY);
+      dummy.rotation.set(0, bYaw, 0);
+      dummy.scale.set(bw + 1.2, 0.34, 2.2);
+      dummy.updateMatrix();
+      awningInst.setMatrixAt(bIdx, dummy.matrix);
+
+      // Reflective glass tower shaft
+      dummy.position.set(bx, podiumH + shaftH * 0.5, bz);
+      dummy.rotation.set(0, bYaw, 0);
+      dummy.scale.set(bw * 0.92, shaftH, bd * 0.92);
+      dummy.updateMatrix();
+      buildingInst.setMatrixAt(bIdx, dummy.matrix);
+      tempColor.setHSL(0.58 + (rng() - 0.5) * 0.08, 0.28, 0.65 + rng() * 0.3);
+      buildingInst.setColorAt(bIdx, tempColor);
+
+      // ZZZ Glowing roof crown
+      dummy.position.set(bx, bh + 0.4, bz);
+      dummy.rotation.set(0, bYaw, 0);
+      dummy.scale.set(bw * 0.95, 0.8, bd * 0.95);
+      dummy.updateMatrix();
+      crownInst.setMatrixAt(bIdx, dummy.matrix);
+      crownInst.setColorAt(bIdx, zzzCrownColors[(i + Math.abs(wIdx)) % zzzCrownColors.length]);
+
+      // 4 Vertical corner pilasters
+      const pxOut = bw * 0.46;
+      const pzOut = bd * 0.46;
+      let pSlot = bIdx * 4;
+      for (let cxSign = -1; cxSign <= 1; cxSign += 2) {
+        for (let czSign = -1; czSign <= 1; czSign += 2) {
+          const lx = cxSign * pxOut;
+          const lz = czSign * pzOut;
+          dummy.position.set(bx + lx * cosY + lz * sinY, podiumH + shaftH * 0.5, bz - lx * sinY + lz * cosY);
+          dummy.rotation.set(0, bYaw, 0);
+          dummy.scale.set(0.92, shaftH + 0.5, 0.92);
+          dummy.updateMatrix();
+          pilasterInst.setMatrixAt(pSlot++, dummy.matrix);
+        }
+      }
+
+      // 2 Horizontal balcony / cornice slabs
+      let cSlot = bIdx * 2;
+      for (let c = 0; c < 2; c++) {
+        dummy.position.set(bx, podiumH + shaftH * (0.35 + c * 0.34), bz);
+        dummy.rotation.set(0, bYaw, 0);
+        dummy.scale.set(bw * 0.98, 0.44, bd * 0.98);
+        dummy.updateMatrix();
+        corniceInst.setMatrixAt(cSlot++, dummy.matrix);
+      }
+
+      // 2 Rooftop AC / mechanical penthouse blocks
+      const rSlot = bIdx * 2;
+      dummy.position.set(bx - bw * 0.16 * cosY, bh + 1.8, bz + bw * 0.16 * sinY);
+      dummy.rotation.set(0, bYaw, 0);
+      dummy.scale.set(bw * 0.42, 2.2, bd * 0.42);
+      dummy.updateMatrix();
+      rooftopInst.setMatrixAt(rSlot, dummy.matrix);
+
+      dummy.position.set(bx + bw * 0.22 * cosY, bh + 3.2, bz - bw * 0.22 * sinY);
+      dummy.rotation.set(0, bYaw, 0);
+      dummy.scale.set(0.24, 4.6, 0.24);
+      dummy.updateMatrix();
+      rooftopInst.setMatrixAt(rSlot + 1, dummy.matrix);
+
+      // Horizontal & Vertical New Eridu Neon Signs facing expressway
+      const hSignLZ = bd * 0.5 + 2.2;
+      const hSignW = Math.min(bw * 0.7, 9.5);
+      dummy.position.set(bx + hSignLZ * sinY, podiumH + 1.35, bz + hSignLZ * cosY);
+      dummy.rotation.set(0, bYaw, 0);
+      dummy.scale.set(hSignW, hSignW * 0.34, 1);
+      dummy.updateMatrix();
+      neonHorizInst.setMatrixAt(bIdx, dummy.matrix);
+
+      const vLX = (i % 2 === 0 ? -1 : 1) * (bw * 0.34);
+      const vLZ = bd * 0.5 + 0.72;
+      dummy.position.set(bx + vLX * cosY + vLZ * sinY, podiumH + Math.min(shaftH * 0.45, 10.5), bz - vLX * sinY + vLZ * cosY);
+      dummy.rotation.set(0, bYaw, 0);
+      dummy.scale.set(2.4, 6.8, 1);
+      dummy.updateMatrix();
+      neonVertInst.setMatrixAt(bIdx, dummy.matrix);
     }
 
     const hBase = sIdx * HILLS_PER_CHUNK;
     for (let i = 0; i < HILLS_PER_CHUNK; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const distX = HIGHWAY_HALF + 52 + rng() * 75;
+      const distX = HIGHWAY_HALF + 54 + rng() * 75;
       const hz = z0 + rng() * CHUNK_LEN;
       const rad = 18 + rng() * 24;
       const hh = 14 + rng() * 26;
@@ -559,14 +875,14 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
       dummy.scale.set(rad, hh, rad);
       dummy.updateMatrix();
       hillInst.setMatrixAt(hBase + i, dummy.matrix);
-      tempColor.setHSL(0.57, 0.22, 0.28 + rng() * 0.14);
+      tempColor.setHSL(0.61, 0.24, 0.22 + rng() * 0.12);
       hillInst.setColorAt(hBase + i, tempColor);
     }
 
     const tBase = sIdx * TREES_PER_CHUNK;
     for (let i = 0; i < TREES_PER_CHUNK; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const distX = HIGHWAY_HALF + 5 + rng() * 12;
+      const distX = HIGHWAY_HALF + 5 + rng() * 11;
       const tz = z0 + rng() * CHUNK_LEN;
       const sc = 0.85 + rng() * 0.55;
       dummy.position.set(side * distX, 0, tz);
@@ -583,13 +899,26 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
     asphaltInst.instanceMatrix.needsUpdate = true;
     groundInst.instanceMatrix.needsUpdate = true;
     edgeLineInst.instanceMatrix.needsUpdate = true;
+    curbInst.instanceMatrix.needsUpdate = true;
+    if (curbInst.instanceColor) curbInst.instanceColor.needsUpdate = true;
     dashInst.instanceMatrix.needsUpdate = true;
+    manholeInst.instanceMatrix.needsUpdate = true;
     barrierInst.instanceMatrix.needsUpdate = true;
+    reflectorInst.instanceMatrix.needsUpdate = true;
     poleInst.instanceMatrix.needsUpdate = true;
     lampHeadInst.instanceMatrix.needsUpdate = true;
     gantryInst.instanceMatrix.needsUpdate = true;
     buildingInst.instanceMatrix.needsUpdate = true;
     if (buildingInst.instanceColor) buildingInst.instanceColor.needsUpdate = true;
+    podiumInst.instanceMatrix.needsUpdate = true;
+    awningInst.instanceMatrix.needsUpdate = true;
+    crownInst.instanceMatrix.needsUpdate = true;
+    if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
+    pilasterInst.instanceMatrix.needsUpdate = true;
+    corniceInst.instanceMatrix.needsUpdate = true;
+    rooftopInst.instanceMatrix.needsUpdate = true;
+    neonHorizInst.instanceMatrix.needsUpdate = true;
+    neonVertInst.instanceMatrix.needsUpdate = true;
     hillInst.instanceMatrix.needsUpdate = true;
     if (hillInst.instanceColor) hillInst.instanceColor.needsUpdate = true;
     treeInst.instanceMatrix.needsUpdate = true;
@@ -621,7 +950,6 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
   let lastBarrierGridZ = Number.NaN;
 
   function updateDynamicWorld(_carX: number, carZ: number): void {
-    // 1. Cập nhật vị trí các segment lan can quanh xe
     const gridZ = Math.floor(carZ / 2) * 2;
     if (gridZ !== lastBarrierGridZ) {
       lastBarrierGridZ = gridZ;
@@ -633,7 +961,6 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
       }
     }
 
-    // 2. Cuốn chiếu 10 Road Chunks
     let minWorldIdx = chunks[0].worldChunkIdx;
     let maxWorldIdx = chunks[0].worldChunkIdx;
     for (let i = 1; i < CHUNK_COUNT; i++) {
@@ -665,6 +992,21 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
     }
   }
 
+  function setGraphicsQuality(settings: GraphicsSettings): void {
+    const isLow = settings.preset === 'low';
+    for (let i = 0; i < lowQualityHiddenObjects.length; i++) {
+      lowQualityHiddenObjects[i].visible = !isLow;
+    }
+    buildingMat.metalness = isLow ? 0.15 : 0.8;
+    buildingMat.roughness = isLow ? 0.65 : 0.15;
+    buildingMat.envMapIntensity = isLow ? 0.25 : 1.05;
+    barrierMat.metalness = isLow ? 0.25 : 0.8;
+    barrierMat.roughness = isLow ? 0.55 : 0.22;
+    barrierMat.envMapIntensity = isLow ? 0.25 : 1.0;
+    neonHorizMat.emissiveIntensity = isLow ? 0.65 : 1.4;
+    neonVertMat.emissiveIntensity = isLow ? 0.65 : 1.5;
+  }
+
   return {
     mapId: 'endless_highway',
     group: root,
@@ -689,6 +1031,7 @@ export function buildEndlessHighwayWorld(scene: THREE.Scene): WorldInstance {
     getFinishLineSpawn,
     getResetSpawn,
     updateDynamicWorld,
+    setGraphicsQuality,
     dispose: () => {
       scene.remove(root);
       disposeGroupResources(root, textures);

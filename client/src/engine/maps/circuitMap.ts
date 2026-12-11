@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GraphicsSettings } from '../../types/game.types';
 import {
   CurveSample,
   MapAtmosphereConfig,
@@ -11,6 +12,7 @@ import {
   buildCheckerLine,
   buildDriftRingsForTrack,
   buildGantryArch,
+  createCorrugatedGuardrailGeometry,
   createSpatialRoadLookup,
   disposeGroupResources,
   mergeColored,
@@ -19,17 +21,17 @@ import {
 } from './mapTypes';
 
 const CIRCUIT_ATMOSPHERE: MapAtmosphereConfig = {
-  skyColor: 0xcfe3f5,
+  skyColor: 0xcbe2f8,
   fogConfig: {
-    color: 0xcfe3f5,
+    color: 0xcbe2f8,
     density: 0.0018,
   },
   cameraFar: 900,
-  hemiSkyColor: 0xe8f4ff,
-  hemiGroundColor: 0x3b6a3c,
-  ambientIntensity: 0.72,
-  sunColor: 0xfff8e6,
-  sunIntensity: 1.15,
+  hemiSkyColor: 0xe6f3ff,
+  hemiGroundColor: 0x263254,
+  ambientIntensity: 0.68,
+  sunColor: 0xfff5dc,
+  sunIntensity: 1.38,
 };
 
 export function buildCircuitWorld(scene: THREE.Scene): WorldInstance {
@@ -297,18 +299,111 @@ export function buildCircuitWorld(scene: THREE.Scene): WorldInstance {
   }
 
   buildFlatStrip(-TRACK_HALF, TRACK_HALF, 6, 0.04, (c) => {
-    c.setHSL(0.61, 0.1, 0.2 + rr(-0.015, 0.015));
+    c.setHSL(0.61, 0.1, 0.19 + rr(-0.014, 0.014));
   });
 
   buildFlatStrip(-TRACK_HALF + 0.12, -TRACK_HALF + 0.36, 1, 0.052, (c) => c.setHex(0xf2f4f7));
   buildFlatStrip(TRACK_HALF - 0.36, TRACK_HALF - 0.12, 1, 0.052, (c) => c.setHex(0xf2f4f7));
 
+  // Vạch kẻ đường đứt nét trung tâm dọc theo mạch Circuit
+  {
+    const dashPositions: Array<{ x: number; z: number; yaw: number }> = [];
+    let dAccum = 0;
+    for (let i = 0; i < SAMPLES; i++) {
+      const s = samples[i];
+      const sNext = samples[(i + 1) % SAMPLES];
+      dAccum += s.p.distanceTo(sNext.p);
+      if (dAccum >= 11.5) {
+        dAccum = 0;
+        dashPositions.push({ x: s.p.x, z: s.p.z, yaw: Math.atan2(s.ht.x, s.ht.z) });
+      }
+    }
+    if (dashPositions.length > 0) {
+      const dashDummy = new THREE.Object3D();
+      const dashMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0, flatShading: true });
+      const dashInst = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(0.18, 0.02, 4.6),
+        dashMat,
+        dashPositions.length
+      );
+      dashPositions.forEach((d, idx) => {
+        dashDummy.position.set(d.x, 0.051, d.z);
+        dashDummy.rotation.set(0, d.yaw, 0);
+        dashDummy.updateMatrix();
+        dashInst.setMatrixAt(idx, dashDummy.matrix);
+      });
+      dashInst.instanceMatrix.needsUpdate = true;
+      dashInst.receiveShadow = true;
+      dashInst.frustumCulled = false;
+      root.add(dashInst);
+    }
+  }
+
+  // Lề đường vát cạnh 3D sơn đan xen đỏ-trắng
+  function buildBeveledCurbStrip(
+    a: number,
+    b: number,
+    yBase: number,
+    yTop: number,
+    colorFn: (c: THREE.Color, segIdx: number) => void
+  ): void {
+    const pos: number[] = [];
+    const col: number[] = [];
+    const c = new THREE.Color();
+    const grid: number[][] = [];
+    const wFracs = [0, 0.18, 0.82, 1.0];
+    const yVals = [yBase, yTop, yTop, yBase];
+    for (let i = 0; i <= SAMPLES; i++) {
+      const s = samples[i];
+      const row: number[] = [];
+      for (let w = 0; w < 4; w++) {
+        const lat = a + (b - a) * wFracs[w];
+        row.push(s.p.x + s.right.x * lat, yVals[w], s.p.z + s.right.z * lat);
+      }
+      grid.push(row);
+    }
+    for (let i = 0; i < SAMPLES; i++) {
+      const r0 = grid[i];
+      const r1 = grid[i + 1];
+      colorFn(c, i);
+      for (let w = 0; w < 3; w++) {
+        const k0 = w * 3;
+        const k1 = (w + 1) * 3;
+        pos.push(
+          r0[k0], r0[k0 + 1], r0[k0 + 2],
+          r0[k1], r0[k1 + 1], r0[k1 + 2],
+          r1[k0], r1[k0 + 1], r1[k0 + 2],
+          r0[k1], r0[k1 + 1], r0[k1 + 2],
+          r1[k1], r1[k1 + 1], r1[k1 + 2],
+          r1[k0], r1[k0 + 1], r1[k0 + 2]
+        );
+        for (let k = 0; k < 6; k++) col.push(c.r, c.g, c.b);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(
+      g,
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.56,
+        metalness: 0.12,
+        flatShading: true,
+        side: THREE.DoubleSide,
+      })
+    );
+    m.receiveShadow = true;
+    root.add(m);
+  }
+
   const curbColor = (c: THREE.Color, segIdx: number) => {
     const isRed = Math.floor(segIdx / 3) % 2 === 0;
-    c.setHex(isRed ? 0xd62828 : 0xf4f5f7);
+    c.setHex(isRed ? 0xe11d48 : 0xf4f5f7);
   };
-  buildFlatStrip(-TRACK_EDGE, -TRACK_HALF, 1, 0.065, curbColor);
-  buildFlatStrip(TRACK_HALF, TRACK_EDGE, 1, 0.065, curbColor);
+  buildBeveledCurbStrip(-TRACK_EDGE, -TRACK_HALF, 0.035, 0.14, curbColor);
+  buildBeveledCurbStrip(TRACK_HALF, TRACK_EDGE, 0.035, 0.14, curbColor);
 
   {
     const sp = curve.getPointAt(startU);
@@ -375,19 +470,49 @@ export function buildCircuitWorld(scene: THREE.Scene): WorldInstance {
     }
   }
 
+  let guardrailMat: THREE.MeshStandardMaterial | null = null;
   if (barrierSpots.length > 0) {
     const redSpots = barrierSpots.filter((b) => b.red);
     const whiteSpots = barrierSpots.filter((b) => !b.red);
-    const barrierGeo = mergeColored([
-      { geo: new THREE.BoxGeometry(0.65, 0.85, 3.1).translate(0, 0.425, 0), color: 0xffffff },
-      { geo: new THREE.BoxGeometry(0.72, 0.2, 3.12).translate(0, 0.82, 0), color: 0x37474f },
-    ]);
-    const redBarrierMat = new THREE.MeshLambertMaterial({ color: 0xd62828, flatShading: true });
-    const whiteBarrierMat = new THREE.MeshLambertMaterial({ color: 0xf1f3f5, flatShading: true });
+    const barrierGeo = createCorrugatedGuardrailGeometry(3.15);
+    guardrailMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.24,
+      metalness: 0.78,
+      envMapIntensity: 1.0,
+      flatShading: true,
+    });
+    const redAccentGeo = new THREE.BoxGeometry(0.18, 0.12, 3.12).translate(0, 0.78, 0);
+    const redAccentMat = new THREE.MeshStandardMaterial({
+      color: 0xe11d48,
+      roughness: 0.42,
+      metalness: 0.25,
+      flatShading: true,
+    });
+    const whiteAccentMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.38,
+      metalness: 0.25,
+      flatShading: true,
+    });
 
-    const buildBarrierBatch = (list: typeof barrierSpots, mat: THREE.Material) => {
+    const allRailInst = new THREE.InstancedMesh(barrierGeo, guardrailMat, barrierSpots.length);
+    barrierSpots.forEach((b, i) => {
+      dummy.position.set(b.x, 0, b.z);
+      dummy.rotation.set(0, b.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      allRailInst.setMatrixAt(i, dummy.matrix);
+    });
+    allRailInst.instanceMatrix.needsUpdate = true;
+    allRailInst.castShadow = true;
+    allRailInst.receiveShadow = true;
+    allRailInst.frustumCulled = false;
+    root.add(allRailInst);
+
+    const buildAccentBatch = (list: typeof barrierSpots, mat: THREE.Material) => {
       if (!list.length) return;
-      const mesh = new THREE.InstancedMesh(barrierGeo, mat, list.length);
+      const mesh = new THREE.InstancedMesh(redAccentGeo, mat, list.length);
       list.forEach((b, i) => {
         dummy.position.set(b.x, 0, b.z);
         dummy.rotation.set(0, b.yaw, 0);
@@ -396,14 +521,12 @@ export function buildCircuitWorld(scene: THREE.Scene): WorldInstance {
         mesh.setMatrixAt(i, dummy.matrix);
       });
       mesh.instanceMatrix.needsUpdate = true;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       root.add(mesh);
     };
 
-    buildBarrierBatch(redSpots, redBarrierMat);
-    buildBarrierBatch(whiteSpots, whiteBarrierMat);
+    buildAccentBatch(redSpots, redAccentMat);
+    buildAccentBatch(whiteSpots, whiteAccentMat);
   }
 
   {
@@ -661,6 +784,14 @@ export function buildCircuitWorld(scene: THREE.Scene): WorldInstance {
     getFreeRoamSpawn,
     getGridSpawn,
     getFinishLineSpawn,
+    setGraphicsQuality: (settings: GraphicsSettings) => {
+      const isLow = settings.preset === 'low';
+      if (guardrailMat) {
+        guardrailMat.metalness = isLow ? 0.22 : 0.78;
+        guardrailMat.roughness = isLow ? 0.55 : 0.24;
+        guardrailMat.envMapIntensity = isLow ? 0.25 : 1.0;
+      }
+    },
     dispose: () => {
       scene.remove(root);
       disposeGroupResources(root, textures);

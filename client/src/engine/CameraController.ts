@@ -267,8 +267,8 @@ export class CameraController {
       this.tmpPos.set(0, 1.28, 1.15).applyMatrix4(car.matrixWorld);
       this.tmpLook.set(0, 1.12, 16.0).applyMatrix4(car.matrixWorld);
     } else {
-      this.tmpPos.set(0, 1.36, -0.26).applyMatrix4(car.matrixWorld);
-      this.tmpLook.set(0, 1.16, 12.0).applyMatrix4(car.matrixWorld);
+      this.tmpPos.set(0, 1.35, -0.22).applyMatrix4(car.matrixWorld);
+      this.tmpLook.set(0, 1.13, 12.0).applyMatrix4(car.matrixWorld);
     }
 
     if (snap) {

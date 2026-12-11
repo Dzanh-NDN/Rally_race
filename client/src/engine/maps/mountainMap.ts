@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GraphicsSettings } from '../../types/game.types';
 import {
   CurveSample,
   KnockableProp,
@@ -27,17 +28,17 @@ const BUMPY_ZONES: [number, number][] = [
 ];
 
 const MOUNTAIN_ATMOSPHERE: MapAtmosphereConfig = {
-  skyColor: 0xecd2ae,
+  skyColor: 0xebd1ad,
   fogConfig: {
-    color: 0xecd2ae,
-    density: 0.0046,
+    color: 0xebd1ad,
+    density: 0.0045,
   },
   cameraFar: 650,
-  hemiSkyColor: 0xdaf0ff,
-  hemiGroundColor: 0x4b6b38,
-  ambientIntensity: 0.65,
-  sunColor: 0xfff1d0,
-  sunIntensity: 1.05,
+  hemiSkyColor: 0xdff2ff,
+  hemiGroundColor: 0x283652,
+  ambientIntensity: 0.62,
+  sunColor: 0xfff0c8,
+  sunIntensity: 1.32,
 };
 
 export function buildMountainWorld(scene: THREE.Scene): WorldInstance {
@@ -418,16 +419,20 @@ export function buildMountainWorld(scene: THREE.Scene): WorldInstance {
     }
   }
 
+  const chevronMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.32,
+    metalness: 0.52,
+    envMapIntensity: 0.9,
+    flatShading: true,
+  });
+
   function buildChevronInstanced(geo: THREE.BufferGeometry, spots: ChevronSpot[]): THREE.InstancedMesh | null {
     if (!spots.length) {
       geo.dispose();
       return null;
     }
-    const mesh = new THREE.InstancedMesh(
-      geo,
-      new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
-      spots.length
-    );
+    const mesh = new THREE.InstancedMesh(geo, chevronMat, spots.length);
     spots.forEach(({ x, y, z, yaw }, i) => {
       dummy.position.set(x, y, z);
       dummy.rotation.set(0, yaw, 0);
@@ -620,6 +625,48 @@ export function buildMountainWorld(scene: THREE.Scene): WorldInstance {
     false
   );
 
+  // Cọc tiêu phản quang kim loại dọc mép đường đèo
+  const postReflectorGeo = mergeColored([
+    { geo: new THREE.BoxGeometry(0.11, 0.85, 0.11).translate(0, 0.425, 0), color: 0xe2e8f0 },
+    { geo: new THREE.BoxGeometry(0.13, 0.16, 0.13).translate(0, 0.72, 0), color: 0xff5500 },
+  ]);
+  const postReflectorMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.28,
+    metalness: 0.68,
+    flatShading: true,
+  });
+  const postSpots: Array<{ x: number; y: number; z: number; yaw: number }> = [];
+  for (let i = 0; i < SAMPLES; i += 24) {
+    const s = samples[i];
+    const yaw = Math.atan2(s.ht.x, s.ht.z);
+    for (const side of [-1, 1]) {
+      const px = s.p.x + s.right.x * side * (ROAD_EDGE + 0.35);
+      const pz = s.p.z + s.right.z * side * (ROAD_EDGE + 0.35);
+      if (getClosestRoadInfo(px, pz).dist >= ROAD_EDGE + 0.2) {
+        postSpots.push({ x: px, y: getTerrainHeight(px, pz), z: pz, yaw });
+      }
+    }
+  }
+  const postReflectorInst =
+    postSpots.length > 0
+      ? new THREE.InstancedMesh(postReflectorGeo, postReflectorMat, postSpots.length)
+      : null;
+  if (postReflectorInst) {
+    postSpots.forEach((ps, i) => {
+      dummy.position.set(ps.x, ps.y, ps.z);
+      dummy.rotation.set(0, ps.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      postReflectorInst.setMatrixAt(i, dummy.matrix);
+    });
+    postReflectorInst.instanceMatrix.needsUpdate = true;
+    postReflectorInst.frustumCulled = false;
+    root.add(postReflectorInst);
+  } else {
+    postReflectorGeo.dispose();
+  }
+
   return {
     mapId: 'mountain',
     group: root,
@@ -642,6 +689,12 @@ export function buildMountainWorld(scene: THREE.Scene): WorldInstance {
     getFreeRoamSpawn,
     getGridSpawn,
     getFinishLineSpawn,
+    setGraphicsQuality: (settings: GraphicsSettings) => {
+      const isLow = settings.preset === 'low';
+      chevronMat.metalness = isLow ? 0.15 : 0.52;
+      chevronMat.roughness = isLow ? 0.55 : 0.32;
+      if (postReflectorInst) postReflectorInst.visible = !isLow;
+    },
     dispose: () => {
       scene.remove(root);
       disposeGroupResources(root, textures);

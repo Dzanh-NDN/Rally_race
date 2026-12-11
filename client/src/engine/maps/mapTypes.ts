@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MapId } from '../../types/game.types';
+import { GraphicsSettings, MapId } from '../../types/game.types';
 import { disposeObject3D } from '../disposeObject3D';
 
 export const ROAD_HALF = 3.5;
@@ -122,6 +122,7 @@ export interface WorldInstance {
   getFinishLineSpawn: (distBefore?: number) => SpawnTransform;
   getResetSpawn?: (x: number, z: number) => SpawnTransform;
   updateDynamicWorld?: (carX: number, carZ: number) => void;
+  setGraphicsQuality?: (settings: GraphicsSettings) => void;
   dispose: () => void;
 }
 
@@ -210,6 +211,144 @@ export function createSignTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
+}
+
+export function createZzzNeonSignTexture(
+  title: string,
+  subtitle: string,
+  bgHex: string,
+  primaryHex: string,
+  accentHex: string,
+  vertical = false
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = vertical ? 192 : 512;
+  canvas.height = vertical ? 512 : 192;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = bgHex;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Subtle scanline / CRT texture
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+    for (let y = 0; y < canvas.height; y += 6) {
+      ctx.fillRect(0, y, canvas.width, 2);
+    }
+
+    // Outer technical frame & diagonal ZZZ hazard slashes
+    ctx.strokeStyle = primaryHex;
+    ctx.lineWidth = 6;
+    ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
+
+    ctx.fillStyle = accentHex;
+    if (vertical) {
+      ctx.fillRect(14, 14, canvas.width - 28, 22);
+      ctx.fillRect(14, canvas.height - 36, canvas.width - 28, 22);
+      for (let i = 0; i < 4; i++) {
+        ctx.fillRect(22 + i * 38, 44, 20, 8);
+      }
+      ctx.save();
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = primaryHex;
+      ctx.font = '900 58px "Chakra Petch", sans-serif';
+      ctx.fillText(title, 0, -18);
+      ctx.fillStyle = accentHex;
+      ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(subtitle, 0, 32);
+      ctx.restore();
+    } else {
+      ctx.fillRect(14, 14, 24, canvas.height - 28);
+      ctx.fillRect(canvas.width - 38, 14, 24, canvas.height - 28);
+      for (let i = 0; i < 6; i++) {
+        ctx.fillRect(50 + i * 28, 20, 14, 10);
+      }
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = primaryHex;
+      ctx.font = '900 66px "Chakra Petch", sans-serif';
+      ctx.fillText(title, canvas.width / 2, 86);
+      ctx.fillStyle = accentHex;
+      ctx.font = '700 26px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(subtitle, canvas.width / 2, 142);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createManholeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#1b2029';
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.strokeStyle = '#333b4a';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(64, 64, 54, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#11151c';
+    ctx.lineWidth = 3;
+    for (const r of [22, 36, 46]) {
+      ctx.beginPath();
+      ctx.arc(64, 64, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#0d1016';
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      ctx.fillRect(64 + Math.cos(a) * 28 - 4, 64 + Math.sin(a) * 28 - 4, 8, 8);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createBeveledCurbGeometry(
+  width: number,
+  height: number,
+  length: number
+): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const bevel = Math.min(width * 0.28, height * 0.55);
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, 0);
+  shape.lineTo(hw, 0);
+  shape.lineTo(hw, height - bevel);
+  shape.lineTo(hw - bevel, height);
+  shape.lineTo(-hw + bevel, height);
+  shape.lineTo(-hw, height - bevel);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: length,
+    bevelEnabled: false,
+    steps: 1,
+  });
+  geo.translate(0, 0, -length * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function createCorrugatedGuardrailGeometry(segLen: number): THREE.BufferGeometry {
+  // W-beam metallic rail + two steel I-posts + reflective top flange
+  return mergeColored([
+    { geo: new THREE.BoxGeometry(0.14, 0.72, 0.14).translate(0, 0.36, -segLen * 0.28), color: 0x475569 },
+    { geo: new THREE.BoxGeometry(0.14, 0.72, 0.14).translate(0, 0.36, segLen * 0.28), color: 0x475569 },
+    { geo: new THREE.BoxGeometry(0.16, 0.12, segLen).translate(0, 0.66, 0), color: 0xdbe3ee },
+    { geo: new THREE.BoxGeometry(0.12, 0.14, segLen).translate(0, 0.54, 0), color: 0x94a3b8 },
+    { geo: new THREE.BoxGeometry(0.16, 0.12, segLen).translate(0, 0.42, 0), color: 0xdbe3ee },
+  ]);
 }
 
 export function disposeGroupResources(root: THREE.Group, textures: THREE.Texture[]): void {

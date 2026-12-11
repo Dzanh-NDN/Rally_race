@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CarTuningConfig } from '../types/game.types';
+import { CarTuningConfig, GraphicsSettings } from '../types/game.types';
 import { DEFAULT_TUNING, normalizeCarTuningConfig } from '../services/storageService';
 import { SurfaceInfo, SpawnTransform, WorldInstance, getCarLightingProfile } from './WorldBuilder';
 import { disposeObject3D } from './disposeObject3D';
@@ -109,6 +109,7 @@ export interface CarController {
   state: CarState;
   setWorld: (nextWorld: WorldInstance) => void;
   setDynamicLightsEnabled: (enabled: boolean) => void;
+  setGraphicsQuality: (settings: GraphicsSettings) => void;
   setHeadlightsOn: (on: boolean) => boolean;
   toggleHeadlights: () => boolean;
   getHeadlightsOn: () => boolean;
@@ -878,7 +879,7 @@ export function createCar(
       if (w.front) w.pivot.rotation.y = -steerAngle * 1.1;
     }
 
-    steeringWheel.rotation.z = steerNorm * (Math.PI * 1.15);
+    steeringWheel.rotation.z = steerAngle * 2.6;
     updateCarBackfire(meshParts, dt);
 
     const driftingNow =
@@ -1059,6 +1060,7 @@ export function createCar(
     state,
     setWorld,
     setDynamicLightsEnabled,
+    setGraphicsQuality: (settings: GraphicsSettings) => meshParts.setGraphicsQuality(settings),
     setHeadlightsOn,
     toggleHeadlights,
     getHeadlightsOn,

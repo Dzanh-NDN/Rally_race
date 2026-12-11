@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CarTuningConfig } from '../types/game.types';
+import { CarTuningConfig, GraphicsSettings } from '../types/game.types';
 import { DEFAULT_TUNING, normalizeCarTuningConfig } from '../services/storageService';
 
 export const BASE_TIRE_RADIUS = 0.4;
@@ -94,6 +94,7 @@ export interface CarMeshParts {
   bodyHalfL: number;
   /** Internal morph callback keeping sculpted curves synchronized */
   updateSculptedMorph: (cfg: CarTuningConfig, metrics: MorphMetrics) => void;
+  setGraphicsQuality: (settings: GraphicsSettings) => void;
 }
 
 export interface BuildCarMeshOptions {
@@ -152,6 +153,82 @@ function createHeadlightBeamTexture(): THREE.CanvasTexture {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
   const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createCockpitGaugeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // CRT dark phosphor glass backing
+    ctx.fillStyle = '#060a12';
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Subtle CRT scanlines
+    ctx.fillStyle = 'rgba(0, 240, 255, 0.05)';
+    for (let y = 0; y < 256; y += 4) {
+      ctx.fillRect(0, y, 512, 1);
+    }
+
+    // Technical border & ZZZ hazard accent corner
+    ctx.strokeStyle = '#00f0ff';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(10, 10, 492, 236);
+    ctx.fillStyle = '#ff5500';
+    ctx.fillRect(10, 10, 96, 14);
+    ctx.fillStyle = '#d4ff00';
+    ctx.fillRect(114, 10, 46, 14);
+
+    // Segmented Tachometer Arc (left/center)
+    const segCount = 16;
+    for (let i = 0; i < segCount; i++) {
+      const x = 32 + i * 28;
+      const h = 18 + Math.min(28, i * 2.1);
+      const y = 92 - h;
+      ctx.fillStyle = i < 10 ? '#00f0ff' : i < 13 ? '#d4ff00' : '#ff5500';
+      ctx.fillRect(x, y, 20, h);
+    }
+
+    // Main digital speed / gear readout frame
+    ctx.fillStyle = 'rgba(0, 240, 255, 0.08)';
+    ctx.fillRect(30, 110, 220, 114);
+    ctx.strokeStyle = 'rgba(0, 240, 255, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(30, 110, 220, 114);
+
+    ctx.fillStyle = '#d4ff00';
+    ctx.font = 'bold 20px "Chakra Petch", sans-serif';
+    ctx.fillText('NEURAL TELEMETRY // 04', 44, 136);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 54px "Chakra Petch", sans-serif';
+    ctx.fillText('RPM', 44, 196);
+
+    ctx.fillStyle = '#00f0ff';
+    ctx.font = 'bold 26px "Chakra Petch", sans-serif';
+    ctx.fillText('BOOST 1.8 BAR', 274, 140);
+
+    // Mini telemetry bars (oil/temp/voltage)
+    const bars = [
+      { label: 'OIL', pct: 0.72, color: '#00f0ff', y: 162 },
+      { label: 'TMP', pct: 0.58, color: '#d4ff00', y: 188 },
+      { label: 'BAT', pct: 0.88, color: '#ff5500', y: 214 },
+    ];
+    bars.forEach((b) => {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = 'bold 16px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(b.label, 274, b.y);
+      ctx.fillStyle = '#141d2e';
+      ctx.fillRect(322, b.y - 13, 156, 14);
+      ctx.fillStyle = b.color;
+      ctx.fillRect(322, b.y - 13, Math.round(156 * b.pct), 14);
+    });
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -610,56 +687,74 @@ export function buildCarMesh(
   const frontGroup = new THREE.Group();
   const rearGroup = new THREE.Group();
 
-  // Sơn bóng cao cấp với clearcoat & tắt flatShading cho thân xe mịn mượt
+  // Sơn bóng Street-Tuner ZZZ với độ phản chiếu cao kết hợp RoomEnvironment
   const paintMat = new THREE.MeshPhysicalMaterial({
     color: initialConfig.primaryColor,
-    metalness: 0.6,
+    metalness: 0.7,
     roughness: 0.25,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.12,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.1,
     flatShading: false,
   });
   const secondaryMat = new THREE.MeshPhysicalMaterial({
     color: initialConfig.secondaryColor,
-    metalness: 0.52,
+    metalness: 0.65,
     roughness: 0.28,
-    clearcoat: 0.72,
-    clearcoatRoughness: 0.14,
+    clearcoat: 0.78,
+    clearcoatRoughness: 0.12,
     flatShading: false,
   });
   const trimMat = new THREE.MeshStandardMaterial({
-    color: 0x1a1e24,
-    metalness: 0.25,
-    roughness: 0.58,
+    color: 0x151921,
+    metalness: 0.36,
+    roughness: 0.48,
+  });
+  const interiorMat = new THREE.MeshStandardMaterial({
+    color: 0x11151d,
+    metalness: 0.14,
+    roughness: 0.78,
+  });
+  const rollCageMat = new THREE.MeshStandardMaterial({
+    color: 0xff5500,
+    metalness: 0.55,
+    roughness: 0.3,
+  });
+  const zzzLimeMat = new THREE.MeshStandardMaterial({
+    color: 0xd4ff00,
+    emissive: 0x84cc16,
+    emissiveIntensity: 0.45,
+    metalness: 0.35,
+    roughness: 0.28,
   });
   const wheelWellMat = new THREE.MeshStandardMaterial({
-    color: 0x0e1013,
+    color: 0x0b0d11,
     metalness: 0.08,
-    roughness: 0.86,
+    roughness: 0.88,
   });
   const metalMat = new THREE.MeshStandardMaterial({
-    color: 0xc2ccd6,
-    metalness: 0.82,
-    roughness: 0.22,
+    color: 0xcbd5e1,
+    metalness: 0.86,
+    roughness: 0.18,
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0a1622,
-    roughness: 0.12,
-    metalness: 0.35,
+    color: 0x0b1a2a,
+    roughness: 0.1,
+    metalness: 0.25,
     clearcoat: 0.9,
     transparent: true,
-    opacity: 0.44,
+    opacity: 0.28,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
   const rearGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x08111a,
-    roughness: 0.14,
-    metalness: 0.4,
+    color: 0x091522,
+    roughness: 0.12,
+    metalness: 0.3,
     clearcoat: 0.85,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.34,
     side: THREE.DoubleSide,
+    depthWrite: false,
   });
   const headLightMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -669,25 +764,33 @@ export function buildCarMesh(
     metalness: 0.2,
   });
   const tailLightMat = new THREE.MeshStandardMaterial({
-    color: 0xaa0000,
-    emissive: 0xaa0000,
-    emissiveIntensity: 0.55,
-    roughness: 0.18,
+    color: 0xdc2626,
+    emissive: 0xff2a1f,
+    emissiveIntensity: 0.85,
+    roughness: 0.16,
   });
 
   // ============================================================================
-  // 1. THÂN GIỮA KHÍ ĐỘNG HỌC (Sculpted Mid Body + Tumblehome + Side Skirts)
+  // 1. THÂN GIỮA RỖNG KHOANG LÁI (Hollow Cabin Door Shells + Floorpan + Skirts)
   // ============================================================================
-  const MID_U = 9;
-  const MID_V = 11;
-  const midShellGeo = createParametricSurfaceGeometry(MID_U, MID_V);
-  midGroup.add(partMesh(midShellGeo, paintMat));
+  const DOOR_U = 9;
+  const DOOR_V = 6;
+  const leftDoorGeo = createParametricSurfaceGeometry(DOOR_U, DOOR_V);
+  const rightDoorGeo = createParametricSurfaceGeometry(DOOR_U, DOOR_V);
+  midGroup.add(partMesh(leftDoorGeo, paintMat), partMesh(rightDoorGeo, paintMat));
+
+  // Sàn khoang lái, ụ hộp số trung tâm & vách ngăn khoang sau (tạo độ sâu thật khi nhìn xuyên kính)
+  const cabinFloorMesh = partMesh(new THREE.BoxGeometry(1.52, 0.06, 1.7), interiorMat, 0, 0.43, 0.0, false);
+  const centerTunnelMesh = partMesh(new THREE.BoxGeometry(0.26, 0.24, 1.58), interiorMat, 0, 0.54, 0.02, false);
+  const rearBulkheadMesh = partMesh(new THREE.BoxGeometry(1.48, 0.62, 0.08), interiorMat, 0, 0.74, -0.82, false);
+  const frontFirewallMesh = partMesh(new THREE.BoxGeometry(1.48, 0.58, 0.08), interiorMat, 0, 0.71, 0.8, false);
+  midGroup.add(cabinFloorMesh, centerTunnelMesh, rearBulkheadMesh, frontFirewallMesh);
 
   // Đáy gầm xe kín khít
   const undertrayMesh = partMesh(new THREE.BoxGeometry(1.56, 0.06, 3.6), wheelWellMat, 0, 0.39, 0, false);
   chassis.add(undertrayMesh);
 
-  // Ốp bậc lên xuống hông xe có vát khí động học
+  // Ốp bậc lên xuống hông xe có vát khí động học + vây hướng gió
   const skirtShape = new THREE.Shape();
   skirtShape.moveTo(-0.78, 0.37);
   skirtShape.lineTo(0.78, 0.37);
@@ -695,18 +798,21 @@ export function buildCarMesh(
   skirtShape.lineTo(-0.76, 0.48);
   skirtShape.closePath();
   const skirtGeo = new THREE.ExtrudeGeometry(skirtShape, {
-    depth: 0.12,
+    depth: 0.14,
     bevelEnabled: true,
     bevelThickness: 0.02,
     bevelSize: 0.015,
     bevelSegments: 2,
   });
-  skirtGeo.translate(0, 0, -0.06);
+  skirtGeo.translate(0, 0, -0.07);
   skirtGeo.rotateY(-Math.PI / 2);
   skirtGeo.computeVertexNormals();
   const sideSkirtL = partMesh(skirtGeo, trimMat, -0.9, 0, 0);
   const sideSkirtR = partMesh(skirtGeo, trimMat, 0.9, 0, 0);
-  midGroup.add(sideSkirtL, sideSkirtR);
+  const skirtBladeGeo = new THREE.BoxGeometry(0.05, 0.14, 0.22);
+  const skirtBladeL = partMesh(skirtBladeGeo, secondaryMat, -0.95, 0.45, -0.66, false);
+  const skirtBladeR = partMesh(skirtBladeGeo, secondaryMat, 0.95, 0.45, -0.66, false);
+  midGroup.add(sideSkirtL, sideSkirtR, skirtBladeL, skirtBladeR);
 
   // Mui xe & Fastback Coupe cong liền mạch (morphable)
   const ROOF_U = 13;
@@ -718,16 +824,17 @@ export function buildCarMesh(
   const roofScoop = partMesh(new THREE.BoxGeometry(0.42, 0.055, 0.34), trimMat, 0, 1.54, -0.14);
   midGroup.add(roofScoop);
 
-  // Kính chắn gió trước hơi cong + trụ A
+  // Kính chắn gió trước trong suốt (nhìn xuyên vào buồng lái) + trụ A
   const WIN_U = 4;
   const WIN_V = 9;
   const frontGlassGeo = createParametricSurfaceGeometry(WIN_U, WIN_V);
   const frontGlassMesh = partMesh(frontGlassGeo, glassMat, 0, 0, 0, false);
+  frontGlassMesh.renderOrder = 2;
   midGroup.add(frontGlassMesh);
 
   const aLen = Math.hypot(0.62, 0.46);
   const aAngle = -Math.atan2(0.62, 0.46);
-  const aPillarGeo = new THREE.CylinderGeometry(0.036, 0.044, aLen, 8);
+  const aPillarGeo = new THREE.CylinderGeometry(0.034, 0.042, aLen, 8);
   const aPillarL = partMesh(aPillarGeo, trimMat, -0.68, 1.27, 0.5, true);
   aPillarL.rotation.x = aAngle;
   const aPillarR = partMesh(aPillarGeo, trimMat, 0.68, 1.27, 0.5, true);
@@ -739,13 +846,16 @@ export function buildCarMesh(
   const bPillarR = partMesh(bPillarGeo, trimMat, 0.7, 1.26, -0.28);
   midGroup.add(bPillarL, bPillarR);
 
-  // Kính hông 2 bên (morph theo roofSlope & bodyWidth)
+  // Kính hông 2 bên trong suốt (morph theo roofSlope & bodyWidth)
   const SIDE_WIN_U = 9;
   const SIDE_WIN_V = 2;
   const sideWinGeoL = createParametricSurfaceGeometry(SIDE_WIN_U, SIDE_WIN_V);
   const sideWinGeoR = createParametricSurfaceGeometry(SIDE_WIN_U, SIDE_WIN_V);
-  midGroup.add(partMesh(sideWinGeoL, glassMat, 0, 0, 0, false));
-  midGroup.add(partMesh(sideWinGeoR, glassMat, 0, 0, 0, false));
+  const sideWinMeshL = partMesh(sideWinGeoL, glassMat, 0, 0, 0, false);
+  const sideWinMeshR = partMesh(sideWinGeoR, glassMat, 0, 0, 0, false);
+  sideWinMeshL.renderOrder = 2;
+  sideWinMeshR.renderOrder = 2;
+  midGroup.add(sideWinMeshL, sideWinMeshR);
 
   // Gương chiếu hậu khí động học
   const mirrorL = new THREE.Group();
@@ -763,32 +873,138 @@ export function buildCarMesh(
   mirrorR.position.set(0.78, 1.07, 0.6);
   midGroup.add(mirrorL, mirrorR);
 
-  // Nội thất buồng lái & vô lăng (giữ nguyên chuẩn góc nhìn cockpit)
-  midGroup.add(partMesh(new THREE.BoxGeometry(1.36, 0.18, 0.36), trimMat, 0, 0.99, 0.6, false));
-  midGroup.add(partMesh(new THREE.BoxGeometry(0.36, 0.1, 0.06), wheelWellMat, 0, 1.11, 0.5, false));
+  // ============================================================================
+  // NỘI THẤT BUỒNG LÁI ZZZ (Roll Cage, Taplo hướng người lái, CRT Neon, Ghế đua, Vô lăng 3 chấu)
+  // ============================================================================
+  const lowQualityHiddenObjects: THREE.Object3D[] = [];
+  const gaugeTex = createCockpitGaugeTexture();
+  const gaugeMat = new THREE.MeshStandardMaterial({
+    map: gaugeTex,
+    emissive: 0xffffff,
+    emissiveMap: gaugeTex,
+    emissiveIntensity: 1.5,
+    roughness: 0.18,
+    metalness: 0.1,
+  });
+  const cyanNeonMat = new THREE.MeshStandardMaterial({
+    color: 0x00f0ff,
+    emissive: 0x00f0ff,
+    emissiveIntensity: 1.4,
+    roughness: 0.2,
+  });
 
+  // Taplo tối màu điêu khắc hướng về phía người lái + hốc đồng hồ trung tâm
+  const dashGroup = new THREE.Group();
+  const dashLower = partMesh(new THREE.BoxGeometry(1.38, 0.24, 0.36), interiorMat, 0, 0.96, 0.6, false);
+  const dashUpperCowl = partMesh(new THREE.BoxGeometry(1.34, 0.07, 0.34), trimMat, 0, 1.07, 0.57, false);
+  dashUpperCowl.rotation.x = 0.08;
+  const gaugeHood = partMesh(new THREE.BoxGeometry(0.46, 0.15, 0.2), interiorMat, 0, 1.13, 0.48, false);
+  gaugeHood.rotation.x = -0.14;
+  const gaugeScreen = partMesh(new THREE.PlaneGeometry(0.38, 0.13), gaugeMat, 0, 1.125, 0.376, false);
+  gaugeScreen.rotation.y = Math.PI;
+  gaugeScreen.rotation.x = 0.2;
+  const centerDisplay = partMesh(new THREE.BoxGeometry(0.24, 0.15, 0.04), interiorMat, 0.26, 0.99, 0.42, false);
+  centerDisplay.rotation.y = 0.22;
+  const centerTrimLine = partMesh(new THREE.BoxGeometry(0.22, 0.015, 0.045), cyanNeonMat, 0.26, 1.055, 0.415, false);
+  centerTrimLine.rotation.y = 0.22;
+  const shifterBase = partMesh(new THREE.BoxGeometry(0.14, 0.06, 0.26), trimMat, 0, 0.68, 0.14, false);
+  const shifterShaft = partMesh(new THREE.CylinderGeometry(0.014, 0.016, 0.2, 8), metalMat, 0, 0.78, 0.12, false);
+  shifterShaft.rotation.x = -0.15;
+  const shifterKnob = partMesh(new THREE.SphereGeometry(0.028, 10, 8), rollCageMat, 0, 0.88, 0.1, false);
+  dashGroup.add(
+    dashLower,
+    dashUpperCowl,
+    gaugeHood,
+    gaugeScreen,
+    centerDisplay,
+    centerTrimLine,
+    shifterBase,
+    shifterShaft,
+    shifterKnob
+  );
+  lowQualityHiddenObjects.push(centerDisplay, centerTrimLine, shifterBase, shifterShaft, shifterKnob, skirtBladeL, skirtBladeR);
+  midGroup.add(dashGroup);
+
+  // Khung chống lật Roll Cage chạy dọc cột A, nóc xe và cột B
+  const rollCageGroup = new THREE.Group();
+  const cageTubeA = new THREE.CylinderGeometry(0.022, 0.022, aLen * 0.96, 8);
+  const cageAL = partMesh(cageTubeA, rollCageMat, -0.61, 1.25, 0.47, false);
+  cageAL.rotation.x = aAngle;
+  const cageAR = partMesh(cageTubeA, rollCageMat, 0.61, 1.25, 0.47, false);
+  cageAR.rotation.x = aAngle;
+
+  const cageRoofTopBar = partMesh(new THREE.CylinderGeometry(0.02, 0.02, 1.18, 8), rollCageMat, 0, 1.44, 0.16, false);
+  cageRoofTopBar.rotation.z = Math.PI / 2;
+  const cageSideRoofGeo = new THREE.CylinderGeometry(0.021, 0.021, 0.56, 8);
+  cageSideRoofGeo.rotateX(Math.PI / 2);
+  const cageSideRoofL = partMesh(cageSideRoofGeo, rollCageMat, -0.6, 1.445, -0.1, false);
+  const cageSideRoofR = partMesh(cageSideRoofGeo, rollCageMat, 0.6, 1.445, -0.1, false);
+
+  const bHoopPillarGeo = new THREE.CylinderGeometry(0.024, 0.024, 0.94, 8);
+  const bHoopL = partMesh(bHoopPillarGeo, rollCageMat, -0.6, 0.98, -0.38, false);
+  const bHoopR = partMesh(bHoopPillarGeo, rollCageMat, 0.6, 0.98, -0.38, false);
+  const bHoopCross = partMesh(new THREE.CylinderGeometry(0.024, 0.024, 1.22, 8), rollCageMat, 0, 1.43, -0.38, false);
+  bHoopCross.rotation.z = Math.PI / 2;
+
+  const rearDiagonalGeo = new THREE.CylinderGeometry(0.02, 0.02, 1.28, 8);
+  const rearDiag1 = partMesh(rearDiagonalGeo, rollCageMat, 0, 1.0, -0.58, false);
+  rearDiag1.rotation.set(0.45, 0, 0.85);
+  const rearDiag2 = partMesh(rearDiagonalGeo, rollCageMat, 0, 1.0, -0.58, false);
+  rearDiag2.rotation.set(0.45, 0, -0.85);
+
+  rollCageGroup.add(cageAL, cageAR, cageRoofTopBar, cageSideRoofL, cageSideRoofR, bHoopL, bHoopR, bHoopCross, rearDiag1, rearDiag2);
+  lowQualityHiddenObjects.push(cageRoofTopBar, cageSideRoofL, cageSideRoofR, bHoopL, bHoopR, bHoopCross, rearDiag1, rearDiag2);
+  midGroup.add(rollCageGroup);
+
+  // Hai ghế đua Bucket Seats thể thao (đặt thấp/sau tầm camera cockpit để không che mắt)
+  const seatsGroup = new THREE.Group();
+  const seatCushionGeo = new THREE.BoxGeometry(0.44, 0.1, 0.46);
+  const seatBackGeo = new THREE.BoxGeometry(0.42, 0.56, 0.1);
+  const seatHeadGeo = new THREE.BoxGeometry(0.24, 0.18, 0.09);
+  const seatBolsterGeo = new THREE.BoxGeometry(0.07, 0.46, 0.15);
+  const seatStripeGeo = new THREE.BoxGeometry(0.32, 0.06, 0.11);
+  [-0.36, 0.36].forEach((sx) => {
+    const seat = new THREE.Group();
+    seat.position.set(sx, 0, 0);
+    seat.add(partMesh(seatCushionGeo, interiorMat, 0, 0.52, -0.1, false));
+    const back = partMesh(seatBackGeo, interiorMat, 0, 0.82, -0.34, false);
+    back.rotation.x = -0.18;
+    const head = partMesh(seatHeadGeo, trimMat, 0, 1.13, -0.4, false);
+    head.rotation.x = -0.1;
+    const bolsterL = partMesh(seatBolsterGeo, trimMat, -0.2, 0.8, -0.3, false);
+    bolsterL.rotation.set(-0.18, 0.25, 0);
+    const bolsterR = partMesh(seatBolsterGeo, trimMat, 0.2, 0.8, -0.3, false);
+    bolsterR.rotation.set(-0.18, -0.25, 0);
+    const accent = partMesh(seatStripeGeo, zzzLimeMat, 0, 1.0, -0.38, false);
+    accent.rotation.x = -0.18;
+    seat.add(back, head, bolsterL, bolsterR, accent);
+    seatsGroup.add(seat);
+  });
+  lowQualityHiddenObjects.push(seatsGroup);
+  midGroup.add(seatsGroup);
+
+  // Vô lăng 3 chấu thể thao ZZZ xoay đồng bộ theo góc đánh lái bánh trước
   const steeringMount = new THREE.Group();
-  steeringMount.position.set(0, 1.12, 0.3);
-  steeringMount.rotation.x = -0.34;
+  steeringMount.position.set(0, 1.14, 0.25);
+  steeringMount.rotation.x = -0.32;
   midGroup.add(steeringMount);
-  steeringMount.add(partMesh(new THREE.BoxGeometry(0.08, 0.08, 0.28), trimMat, 0, 0, 0.14, false));
+  steeringMount.add(partMesh(new THREE.CylinderGeometry(0.042, 0.048, 0.28, 10).rotateX(Math.PI / 2), trimMat, 0, 0, 0.14, false));
 
   const steeringWheel = new THREE.Group();
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0x1c1c1c, roughness: 0.7 });
-  steeringWheel.add(new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.024, 8, 20), rimMat));
-  steeringWheel.add(
-    partMesh(
-      new THREE.BoxGeometry(0.042, 0.05, 0.055),
-      new THREE.MeshStandardMaterial({ color: 0xff3d00, roughness: 0.4 }),
-      0,
-      0.18,
-      0,
-      false
-    )
-  );
-  steeringWheel.add(partMesh(new THREE.BoxGeometry(0.34, 0.036, 0.022), metalMat, 0, 0, 0, false));
-  steeringWheel.add(partMesh(new THREE.BoxGeometry(0.04, 0.16, 0.022), metalMat, 0, -0.08, 0, false));
-  steeringWheel.add(partMesh(new THREE.BoxGeometry(0.08, 0.08, 0.04), trimMat, 0, 0, 0.01, false));
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0x161920, roughness: 0.65, metalness: 0.12 });
+  steeringWheel.add(new THREE.Mesh(new THREE.TorusGeometry(0.175, 0.022, 10, 24), rimMat));
+  // Vạch căn giữa 12 giờ màu cam ZZZ & vạch phụ
+  steeringWheel.add(partMesh(new THREE.BoxGeometry(0.036, 0.046, 0.05), rollCageMat, 0, 0.175, 0, false));
+  // 3 chấu kim loại phay xước + 2 lẫy chuyển số
+  steeringWheel.add(partMesh(new THREE.BoxGeometry(0.32, 0.034, 0.018), metalMat, 0, 0.005, 0, false));
+  steeringWheel.add(partMesh(new THREE.BoxGeometry(0.038, 0.15, 0.018), metalMat, 0, -0.075, 0, false));
+  steeringWheel.add(partMesh(new THREE.CylinderGeometry(0.046, 0.046, 0.04, 12).rotateX(Math.PI / 2), trimMat, 0, 0, 0.01, false));
+  steeringWheel.add(partMesh(new THREE.CylinderGeometry(0.024, 0.024, 0.044, 6).rotateX(Math.PI / 2), zzzLimeMat, 0, 0, 0.014, false));
+  const paddleL = partMesh(new THREE.BoxGeometry(0.034, 0.09, 0.012), metalMat, -0.1, 0.03, 0.035, false);
+  paddleL.rotation.z = 0.2;
+  const paddleR = partMesh(new THREE.BoxGeometry(0.034, 0.09, 0.012), metalMat, 0.1, 0.03, 0.035, false);
+  paddleR.rotation.z = -0.2;
+  steeringWheel.add(paddleL, paddleR);
   steeringMount.add(steeringWheel);
 
   chassis.add(midGroup);
@@ -928,7 +1144,11 @@ export function buildCarMesh(
   // Cản trước & bộ bodykit mũi xe (neo theo vị trí cản trước động)
   const frontAccessoryGroup = new THREE.Group();
   const frontBumperStockGroup = new THREE.Group();
-  frontBumperStockGroup.add(partMesh(new THREE.BoxGeometry(1.72, 0.055, 0.22), trimMat, 0, 0.39, 0));
+  frontBumperStockGroup.add(partMesh(new THREE.BoxGeometry(1.76, 0.055, 0.26), trimMat, 0, 0.385, 0.02));
+  frontBumperStockGroup.add(partMesh(new THREE.BoxGeometry(1.42, 0.022, 0.06), secondaryMat, 0, 0.37, 0.15, false));
+  [-0.78, 0.78].forEach((fx) => {
+    frontBumperStockGroup.add(partMesh(new THREE.BoxGeometry(0.08, 0.14, 0.16), wheelWellMat, fx, 0.46, 0.01, false));
+  });
   frontAccessoryGroup.add(frontBumperStockGroup);
 
   const frontBumperSplitterGroup = new THREE.Group();
@@ -1125,29 +1345,33 @@ export function buildCarMesh(
   });
   archSpec.geometry.dispose();
 
-  // Cản sau, bộ khuếch tán (Diffuser) & cụm đèn hậu LED liền khối
+  // Cản sau, bộ khuếch tán (Diffuser) & cụm đèn hậu LED liền khối phong cách ZZZ
   const rearFasciaGroup = new THREE.Group();
-  rearFasciaGroup.add(partMesh(new THREE.BoxGeometry(1.68, 0.24, 0.16), trimMat, 0, 0.5, 0));
-  rearFasciaGroup.add(partMesh(new THREE.BoxGeometry(1.12, 0.14, 0.12), wheelWellMat, 0, 0.42, -0.04));
-  [-0.34, -0.11, 0.11, 0.34].forEach((fx) => {
-    rearFasciaGroup.add(partMesh(new THREE.BoxGeometry(0.035, 0.13, 0.16), trimMat, fx, 0.41, -0.05));
+  rearFasciaGroup.add(partMesh(new THREE.BoxGeometry(1.72, 0.25, 0.18), trimMat, 0, 0.5, 0));
+  rearFasciaGroup.add(partMesh(new THREE.BoxGeometry(1.24, 0.15, 0.14), wheelWellMat, 0, 0.42, -0.05));
+  [-0.44, -0.22, 0, 0.22, 0.44].forEach((fx) => {
+    rearFasciaGroup.add(partMesh(new THREE.BoxGeometry(0.032, 0.15, 0.2), trimMat, fx, 0.41, -0.07));
   });
+  rearFasciaGroup.add(partMesh(new THREE.BoxGeometry(1.28, 0.024, 0.05), secondaryMat, 0, 0.49, -0.1, false));
+  const tailHousingL = partMesh(new THREE.BoxGeometry(0.48, 0.13, 0.06), wheelWellMat, -0.6, 0.87, 0.005, false);
+  const tailHousingR = partMesh(new THREE.BoxGeometry(0.48, 0.13, 0.06), wheelWellMat, 0.6, 0.87, 0.005, false);
   const tailGeo = createWedgeHeadlightGeometry(0.46, 0.11, 0.07, 1);
   const tailL = partMesh(tailGeo, tailLightMat, -0.6, 0.87, 0.02);
   tailL.rotation.y = 0.14;
   const tailR = partMesh(createWedgeHeadlightGeometry(0.46, 0.11, 0.07, -1), tailLightMat, 0.6, 0.87, 0.02);
   tailR.rotation.y = -0.14;
   const lightBar = partMesh(new THREE.BoxGeometry(0.84, 0.045, 0.05), tailLightMat, 0, 0.87, 0.01);
-  rearFasciaGroup.add(tailL, tailR, lightBar);
+  rearFasciaGroup.add(tailHousingL, tailHousingR, tailL, tailR, lightBar);
   rearGroup.add(rearFasciaGroup);
 
   chassis.add(rearGroup);
 
-  // Kính hậu & cột C biến thiên mượt theo roofSlope + rearLength
+  // Kính hậu trong suốt & cột C biến thiên mượt theo roofSlope + rearLength
   const REAR_GLASS_U = 7;
   const REAR_GLASS_V = 9;
   const rearGlassGeo = createParametricSurfaceGeometry(REAR_GLASS_U, REAR_GLASS_V);
   const rearGlassMesh = partMesh(rearGlassGeo, rearGlassMat, 0, 0, 0, false);
+  rearGlassMesh.renderOrder = 2;
 
   const cPillarGeoL = createParametricSurfaceGeometry(7, 3);
   const cPillarGeoR = createParametricSurfaceGeometry(7, 3);
@@ -1587,48 +1811,54 @@ export function buildCarMesh(
     hoodMountGroup.rotation.x = hoodPitch;
     hoodMountGroup.scale.set(w, 1, Math.min(1.22, m.hoodScaleZ));
 
-    // 7c. Phần thân giữa (Mid Doors & Beltline with Tumblehome)
+    // 7c. Thân giữa rỗng khoang lái (2 cánh cửa điêu khắc + mép cửa + nội thất co giãn theo widthScale)
     {
-      const posAttr = midShellGeo.getAttribute('position') as THREE.BufferAttribute;
-      const arr = posAttr.array as Float32Array;
-      for (let i = 0; i < MID_U; i++) {
-        const u = i / (MID_U - 1);
-        const z = THREE.MathUtils.lerp(0.84, -0.84, u);
-        for (let j = 0; j < MID_V; j++) {
-          const t = j / (MID_V - 1);
-          // Profil vòng quanh từ sườn trái (t=0) -> mép trên trái -> sàn cabin -> mép trên phải -> sườn phải (t=1)
-          const ang = THREE.MathUtils.lerp(Math.PI, 0, t);
-          let x: number;
-          let y: number;
-          if (t <= 0.2) {
-            const p = t / 0.2;
-            x = THREE.MathUtils.lerp(-0.88, -0.82, p) * w;
-            y = THREE.MathUtils.lerp(0.41, 1.045, p);
-          } else if (t >= 0.8) {
-            const p = (1 - t) / 0.2;
-            x = THREE.MathUtils.lerp(0.88, 0.82, p) * w;
-            y = THREE.MathUtils.lerp(0.41, 1.045, p);
-          } else {
-            const p = (t - 0.2) / 0.6;
-            x = THREE.MathUtils.lerp(-0.82, 0.82, p) * w;
-            y = 1.045 + Math.sin(ang) * 0.015;
+      const updateDoorShell = (geo: THREE.BufferGeometry, side: number) => {
+        const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        // t=0: bậu cửa ngoài dưới -> 0.25: gân hông ngoài -> 0.5: mép kính ngoài -> 0.7: mép kính trong -> 1.0: vách trong xuống sàn
+        const profile: Array<[number, number]> = [
+          [0.88, 0.41],
+          [0.905, 0.72],
+          [0.82, 1.045],
+          [0.74, 1.045],
+          [0.74, 0.74],
+          [0.72, 0.44],
+        ];
+        for (let i = 0; i < DOOR_U; i++) {
+          const u = i / (DOOR_U - 1);
+          const z = THREE.MathUtils.lerp(0.84, -0.84, u);
+          for (let j = 0; j < DOOR_V; j++) {
+            // Đảm bảo thứ tự j giữ pháp tuyến hướng ra ngoài ở cả hai bên trái (-1) & phải (+1)
+            const pIdx = side < 0 ? j : DOOR_V - 1 - j;
+            const [pxBase, py] = profile[pIdx];
+            let x = side * pxBase * w;
+            if (pIdx === 1) {
+              x += side * 0.026 * Math.sin(u * Math.PI);
+            }
+            const idx = (i * DOOR_V + j) * 3;
+            arr[idx] = x;
+            arr[idx + 1] = py;
+            arr[idx + 2] = z;
           }
-          // Gân cửa xe hơi lồi nhẹ ở giữa
-          if ((t > 0.02 && t < 0.18) || (t > 0.82 && t < 0.98)) {
-            const side = t < 0.5 ? -1 : 1;
-            x += side * 0.025 * Math.sin(u * Math.PI);
-          }
-          const idx = (i * MID_V + j) * 3;
-          arr[idx] = x;
-          arr[idx + 1] = y;
-          arr[idx + 2] = z;
         }
-      }
-      posAttr.needsUpdate = true;
-      midShellGeo.computeVertexNormals();
+        posAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+      };
+      updateDoorShell(leftDoorGeo, -1);
+      updateDoorShell(rightDoorGeo, 1);
+
       sideSkirtL.position.x = -0.89 * w;
       sideSkirtR.position.x = 0.89 * w;
+      skirtBladeL.position.x = -0.94 * w;
+      skirtBladeR.position.x = 0.94 * w;
       undertrayMesh.scale.set(w, 1, 1);
+      cabinFloorMesh.scale.set(w, 1, 1);
+      rearBulkheadMesh.scale.set(w, 1, 1);
+      frontFirewallMesh.scale.set(w, 1, 1);
+      dashGroup.scale.set(Math.min(1.12, Math.max(0.9, w)), 1, 1);
+      rollCageGroup.scale.set(w, 1, 1);
+      seatsGroup.scale.set(Math.min(1.15, Math.max(0.88, w)), 1, 1);
     }
 
     // 7d. Đường cong mui xe, kính chắn gió, fastback & kính hậu (roofSlope + rearLength)
@@ -1895,6 +2125,21 @@ export function buildCarMesh(
     }
   };
 
+  const setGraphicsQuality = (settings: GraphicsSettings): void => {
+    const isLow = settings.preset === 'low';
+    for (let i = 0; i < lowQualityHiddenObjects.length; i++) {
+      lowQualityHiddenObjects[i].visible = !isLow;
+    }
+    paintMat.clearcoat = isLow ? 0.35 : 0.9;
+    paintMat.envMapIntensity = isLow ? 0.35 : 1.0;
+    secondaryMat.clearcoat = isLow ? 0.28 : 0.78;
+    secondaryMat.envMapIntensity = isLow ? 0.35 : 1.0;
+    glassMat.envMapIntensity = isLow ? 0.2 : 1.0;
+    glassMat.clearcoat = isLow ? 0.2 : 0.9;
+    rearGlassMat.envMapIntensity = isLow ? 0.2 : 1.0;
+    rearGlassMat.clearcoat = isLow ? 0.2 : 0.85;
+  };
+
   const meshParts: CarMeshParts = {
     car,
     chassis,
@@ -1958,6 +2203,7 @@ export function buildCarMesh(
     bodyHalfW: 1.04,
     bodyHalfL: 2.04,
     updateSculptedMorph,
+    setGraphicsQuality,
   };
 
   applyCarMorph(meshParts, initialConfig);

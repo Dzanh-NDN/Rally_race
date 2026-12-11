@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GraphicsSettings } from '../../types/game.types';
 import {
   CurveSample,
   MapAtmosphereConfig,
@@ -10,6 +11,9 @@ import {
   WorldInstance,
   buildCheckerLine,
   buildGantryArch,
+  createBeveledCurbGeometry,
+  createCorrugatedGuardrailGeometry,
+  createManholeTexture,
   createSignTexture,
   disposeGroupResources,
   mergeColored,
@@ -18,17 +22,17 @@ import {
 } from './mapTypes';
 
 const DRAG_ATMOSPHERE: MapAtmosphereConfig = {
-  skyColor: 0xe8d7be,
+  skyColor: 0xe6d4bc,
   fogConfig: {
-    color: 0xe8d7be,
+    color: 0xe6d4bc,
     density: 0.00052,
   },
   cameraFar: 1800,
-  hemiSkyColor: 0xfff3de,
-  hemiGroundColor: 0x9b7e56,
-  ambientIntensity: 0.72,
-  sunColor: 0xfff4d8,
-  sunIntensity: 1.15,
+  hemiSkyColor: 0xfff2dc,
+  hemiGroundColor: 0x3b3556,
+  ambientIntensity: 0.66,
+  sunColor: 0xfff2cf,
+  sunIntensity: 1.38,
 };
 
 export function buildDragWorld(scene: THREE.Scene): WorldInstance {
@@ -438,9 +442,11 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
     root.add(roadMarkerInst, postInst, boardInst);
   }
 
-  // Hàng rào bảo vệ hai bên toàn tuyến & chướng ngại vật va chạm
+  // Hàng rào bảo vệ kim loại phản quang hai bên toàn tuyến & lề đường vát cạnh
   const obstacles: Obstacle[] = [];
   const dummy = new THREE.Object3D();
+  const lowQualityHiddenObjects: THREE.Object3D[] = [];
+  let railMat: THREE.MeshStandardMaterial | null = null;
 
   {
     const segLen = 4.0;
@@ -449,11 +455,14 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
       zSteps.push(z);
     }
 
-    const railGeo = mergeColored([
-      { geo: new THREE.BoxGeometry(0.6, 0.9, segLen).translate(0, 0.45, 0), color: 0xcfd4da },
-      { geo: new THREE.BoxGeometry(0.68, 0.24, segLen).translate(0, 0.92, 0), color: 0xd62828 },
-    ]);
-    const railMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    const railGeo = createCorrugatedGuardrailGeometry(segLen);
+    railMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.24,
+      metalness: 0.78,
+      envMapIntensity: 1.0,
+      flatShading: true,
+    });
     const railInst = new THREE.InstancedMesh(railGeo, railMat, zSteps.length * 2);
     let rIdx = 0;
 
@@ -472,6 +481,66 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
     railInst.receiveShadow = true;
     railInst.frustumCulled = false;
     root.add(railInst);
+
+    // Lề đường vát cạnh 3D đan xen ZZZ vàng-đen dọc 2 biên đường Drag
+    const curbLen = 10.0;
+    const curbZList: number[] = [];
+    for (let z = Z_MIN + 5; z <= DECEL_GRAVEL_Z - 5; z += curbLen) {
+      curbZList.push(z);
+    }
+    const curbGeo = createBeveledCurbGeometry(0.46, 0.2, curbLen - 0.06);
+    const curbMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.54,
+      metalness: 0.14,
+      flatShading: true,
+    });
+    const curbInst = new THREE.InstancedMesh(curbGeo, curbMat, curbZList.length * 2);
+    const yellowCurb = new THREE.Color(0xfacc15);
+    const darkCurb = new THREE.Color(0x1f2738);
+    let cIdx = 0;
+    curbZList.forEach((z, stepIdx) => {
+      for (const side of [-1, 1]) {
+        dummy.position.set(side * (DRAG_HALF + 0.18), 0.02, z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        curbInst.setMatrixAt(cIdx, dummy.matrix);
+        curbInst.setColorAt(cIdx, stepIdx % 2 === 0 ? yellowCurb : darkCurb);
+        cIdx++;
+      }
+    });
+    curbInst.instanceMatrix.needsUpdate = true;
+    if (curbInst.instanceColor) curbInst.instanceColor.needsUpdate = true;
+    curbInst.receiveShadow = true;
+    curbInst.frustumCulled = false;
+    root.add(curbInst);
+
+    // Nắp cống gang dọc lề kỹ thuật
+    const mhTex = createManholeTexture();
+    textures.push(mhTex);
+    const mhGeo = new THREE.CircleGeometry(0.46, 12);
+    mhGeo.rotateX(-Math.PI / 2);
+    const mhMat = new THREE.MeshStandardMaterial({
+      map: mhTex,
+      roughness: 0.32,
+      metalness: 0.72,
+    });
+    const mhSpots: number[] = [];
+    for (let z = 40; z <= FINISH_Z - 40; z += 90) mhSpots.push(z);
+    const mhInst = new THREE.InstancedMesh(mhGeo, mhMat, mhSpots.length);
+    mhSpots.forEach((z, idx) => {
+      dummy.position.set((idx % 2 === 0 ? -1 : 1) * (DRAG_HALF - 1.15), 0.049, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mhInst.setMatrixAt(idx, dummy.matrix);
+    });
+    mhInst.instanceMatrix.needsUpdate = true;
+    mhInst.receiveShadow = true;
+    mhInst.frustumCulled = false;
+    root.add(mhInst);
+    lowQualityHiddenObjects.push(mhInst);
 
     for (let z = Z_MIN; z <= Z_MAX; z += 2.0) {
       obstacles.push({ x: -BARRIER_X, z, r: 0.95, type: 'barrier' });
@@ -582,6 +651,17 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
     getFreeRoamSpawn,
     getGridSpawn,
     getFinishLineSpawn,
+    setGraphicsQuality: (settings: GraphicsSettings) => {
+      const isLow = settings.preset === 'low';
+      for (let i = 0; i < lowQualityHiddenObjects.length; i++) {
+        lowQualityHiddenObjects[i].visible = !isLow;
+      }
+      if (railMat) {
+        railMat.metalness = isLow ? 0.22 : 0.78;
+        railMat.roughness = isLow ? 0.55 : 0.24;
+        railMat.envMapIntensity = isLow ? 0.25 : 1.0;
+      }
+    },
     dispose: () => {
       scene.remove(root);
       disposeGroupResources(root, textures);
