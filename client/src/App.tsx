@@ -38,12 +38,14 @@ import {
 import { MainMenu } from './components/menu/MainMenu';
 import { LobbyModal } from './components/lobby/LobbyModal';
 import { GarageModal } from './components/modals/GarageModal';
-import { SettingsModal } from './components/modals/SettingsModal';
+import { SettingsModal, SettingsTab } from './components/modals/SettingsModal';
 import { AdminModal } from './components/modals/AdminModal';
 import { GameHUD } from './components/hud/GameHUD';
+import { GraphicsQuickMenu } from './components/hud/GraphicsQuickMenu';
 import { Leaderboard } from './components/hud/Leaderboard';
 import { RaceResultModal } from './components/hud/RaceResultModal';
 import { SpectateBar } from './components/hud/SpectateBar';
+import { Settings } from 'lucide-react';
 
 const INITIAL_TELEMETRY: TelemetryData = {
   speedKmh: 0,
@@ -93,6 +95,7 @@ export function App() {
 
   const [garageOpen, setGarageOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
   const [tuning, setTuning] = useState<CarTuningConfig>(() => loadGarageConfig() || DEFAULT_TUNING);
   const [settings, setSettings] = useState<GameSettings>(
     () => loadAllGameSettings() || DEFAULT_SETTINGS
@@ -226,7 +229,8 @@ export function App() {
     engineRef.current?.joinOrCreateRoom(payload);
   };
 
-  const handleOpenSettings = () => {
+  const handleOpenSettings = (tab: SettingsTab = 'general') => {
+    setSettingsInitialTab(tab);
     if (engineRef.current) {
       engineRef.current.setSettingsOpen(true);
     } else {
@@ -235,6 +239,7 @@ export function App() {
   };
 
   const handleCloseSettings = () => {
+    setSettingsInitialTab('general');
     if (engineRef.current) {
       engineRef.current.setSettingsOpen(false);
     } else {
@@ -372,13 +377,31 @@ export function App() {
     <div className="rally-viewport-root">
       <div ref={canvasMountRef} className="rally-canvas-mount" />
 
+      {appState === 'MENU' && !garageOpen && !settingsOpen && (
+        <div className="top-actions" onMouseDown={(e) => e.stopPropagation()}>
+          <GraphicsQuickMenu
+            graphics={settings.graphics}
+            onChangeGraphics={handleChangeGraphics}
+            onOpenFullGraphics={() => handleOpenSettings('graphics')}
+          />
+          <button
+            type="button"
+            className="hud-action-btn"
+            onClick={() => handleOpenSettings('general')}
+          >
+            <Settings size={14} />
+            <span>Cài đặt</span>
+          </button>
+        </div>
+      )}
+
       <MainMenu
         isOpen={appState === 'MENU'}
         isLoading={joinLoading}
         errorMessage={joinError}
         onSubmit={handleJoinSubmit}
         onOpenGarage={handleOpenGarage}
-        onOpenSettings={handleOpenSettings}
+        onOpenSettings={() => handleOpenSettings('general')}
         carPrimaryColor={tuning.primaryColor}
         carSecondaryColor={tuning.secondaryColor}
       />
@@ -439,9 +462,12 @@ export function App() {
         controlMode={settings.controlMode}
         transmissionMode={settings.transmissionMode}
         keyBindings={settings.keyBindings}
+        graphics={settings.graphics}
         roomInfo={roomInfo}
         onOpenGarage={() => engineRef.current?.setGarageOpen(true)}
-        onOpenSettings={handleOpenSettings}
+        onOpenSettings={() => handleOpenSettings('general')}
+        onOpenGraphicsSettings={() => handleOpenSettings('graphics')}
+        onChangeGraphics={handleChangeGraphics}
         onLeaveRoom={() => engineRef.current?.leaveRoom()}
       />
 
@@ -494,6 +520,7 @@ export function App() {
 
       <SettingsModal
         isOpen={settingsOpen}
+        initialTab={settingsInitialTab}
         settings={settings}
         onChangeControlMode={(m: ControlMode) => engineRef.current?.setControlMode(m)}
         onChangeTransmissionMode={(m: TransmissionMode) =>

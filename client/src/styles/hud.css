@@ -3,8 +3,10 @@
   position: fixed;
   top: 16px;
   right: 16px;
-  z-index: 25;
+  z-index: 55;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -1899,4 +1901,182 @@
   .race-result-btn {
     width: 100%;
   }
+}
+
+/* Top-Corner Quick Graphics Menu */
+.hud-action-btn.graphics {
+  border-color: rgba(128, 222, 234, 0.45);
+  color: #b2ebf2;
+}
+
+.hud-action-btn.graphics:hover,
+.hud-action-btn.graphics.active {
+  background: rgba(14, 48, 56, 0.94);
+  border-color: rgba(128, 222, 234, 0.8);
+  color: #e0f7fa;
+}
+
+.gfx-chevron {
+  transition: transform 0.16s ease;
+}
+
+.gfx-chevron.open {
+  transform: rotate(180deg);
+}
+
+.gfx-quick-wrap {
+  position: relative;
+}
+
+.gfx-quick-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 268px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(22, 15, 12, 0.97);
+  border: 1px solid rgba(128, 222, 234, 0.4);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  color: #f5efe8;
+  z-index: 60;
+}
+
+.gfx-quick-title {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: #80deea;
+  margin-bottom: 8px;
+}
+
+.gfx-quick-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.gfx-quick-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e0d4c8;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.gfx-quick-preset-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(128, 222, 234, 0.45);
+}
+
+.gfx-quick-preset-btn.active {
+  background: rgba(0, 151, 167, 0.24);
+  border-color: #80deea;
+}
+
+.gfx-quick-preset-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.gfx-quick-preset-btn.active .gfx-quick-preset-name {
+  color: #b2ebf2;
+}
+
+.gfx-quick-preset-spec {
+  font-size: 10.5px;
+  color: #bcaaa4;
+}
+
+.gfx-quick-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  margin-bottom: 8px;
+}
+
+.gfx-quick-toggle-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e0d4c8;
+  cursor: pointer;
+}
+
+.gfx-quick-toggle-row input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.gfx-quick-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 34px;
+  height: 18px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.2);
+  transition: background 0.16s;
+}
+
+.gfx-quick-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.16s;
+}
+
+.gfx-quick-toggle-row input:checked + .gfx-quick-switch {
+  background: #00acc1;
+}
+
+.gfx-quick-toggle-row input:checked + .gfx-quick-switch::after {
+  transform: translateX(16px);
+}
+
+.gfx-quick-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 183, 77, 0.36);
+  background: rgba(255, 183, 77, 0.12);
+  color: #ffcc80;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.gfx-quick-more-btn:hover {
+  background: rgba(255, 183, 77, 0.24);
+  border-color: #ffb74d;
+  color: #fff;
 }

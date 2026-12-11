@@ -12,7 +12,7 @@ import {
 } from '../../types/game.types';
 import { formatKeyCode, GRAPHICS_PRESETS } from '../../services/storageService';
 
-type SettingsTab = 'general' | 'graphics' | 'keyboard';
+export type SettingsTab = 'general' | 'graphics' | 'keyboard';
 
 const GRAPHICS_LEVEL_CARDS: Array<{
   key: 'low' | 'medium' | 'high';
@@ -70,6 +70,7 @@ const RESERVED_KEYS = new Set([
 
 export interface SettingsModalProps {
   isOpen: boolean;
+  initialTab?: SettingsTab;
   settings: GameSettings;
   onChangeControlMode: (mode: ControlMode) => void;
   onChangeTransmissionMode: (mode: TransmissionMode) => void;
@@ -84,6 +85,7 @@ export interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
+  initialTab = 'general',
   settings,
   onChangeControlMode,
   onChangeTransmissionMode,
@@ -95,16 +97,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeGraphics,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [listeningAction, setListeningAction] = useState<KeyAction | null>(null);
   const [conflictError, setConflictError] = useState<string>('');
 
   useEffect(() => {
-    if (!isOpen) {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    } else {
       setListeningAction(null);
       setConflictError('');
     }
-  }, [isOpen]);
+  }, [isOpen, initialTab]);
 
   useEffect(() => {
     if (!isOpen || !listeningAction) return;

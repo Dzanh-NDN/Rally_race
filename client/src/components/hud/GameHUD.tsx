@@ -3,12 +3,14 @@ import { Flame, LogOut, Settings, Wrench } from 'lucide-react';
 import {
   ControlMode,
   DriftNotice,
+  GraphicsSettings,
   KeyBindings,
   RoomInfo,
   TelemetryData,
   TransmissionMode,
 } from '../../types/game.types';
 import { formatKeyCode } from '../../services/storageService';
+import { GraphicsQuickMenu } from './GraphicsQuickMenu';
 
 export interface GameHUDProps {
   visible: boolean;
@@ -20,9 +22,12 @@ export interface GameHUDProps {
   controlMode: ControlMode;
   transmissionMode: TransmissionMode;
   keyBindings: KeyBindings;
+  graphics: GraphicsSettings;
   roomInfo: RoomInfo | null;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
+  onOpenGraphicsSettings: () => void;
+  onChangeGraphics: (partial: Partial<GraphicsSettings>) => void;
   onLeaveRoom: () => void;
 }
 
@@ -36,9 +41,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   controlMode,
   transmissionMode,
   keyBindings,
+  graphics,
   roomInfo,
   onOpenGarage,
   onOpenSettings,
+  onOpenGraphicsSettings,
+  onChangeGraphics,
   onLeaveRoom,
 }) => {
   if (!visible) return null;
@@ -77,17 +85,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {!isGarageOpen && (
         <div className="top-actions" onMouseDown={(e) => e.stopPropagation()}>
           {!isLobbyOpen && (
-            <>
-              <button type="button" className="hud-action-btn garage" onClick={onOpenGarage}>
-                <Wrench size={14} />
-                <span>GARAGE (Tab)</span>
-              </button>
-              <button type="button" className="hud-action-btn" onClick={onOpenSettings}>
-                <Settings size={14} />
-                <span>Cài đặt (Esc)</span>
-              </button>
-            </>
+            <button type="button" className="hud-action-btn garage" onClick={onOpenGarage}>
+              <Wrench size={14} />
+              <span>GARAGE (Tab)</span>
+            </button>
           )}
+          <GraphicsQuickMenu
+            graphics={graphics}
+            onChangeGraphics={onChangeGraphics}
+            onOpenFullGraphics={onOpenGraphicsSettings}
+          />
+          <button type="button" className="hud-action-btn" onClick={onOpenSettings}>
+            <Settings size={14} />
+            <span>Cài đặt (Esc)</span>
+          </button>
           <button type="button" className="hud-action-btn leave" onClick={onLeaveRoom}>
             <LogOut size={14} />
             <span>Thoát phòng</span>

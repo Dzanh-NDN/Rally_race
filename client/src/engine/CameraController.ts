@@ -7,6 +7,7 @@ import { SurfaceInfo } from './WorldBuilder';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const BASE_FOV = 62;
+const COCKPIT_FOV = 78;
 const MAX_SPEED_FOV_BOOST = 8;
 const SPECTATE_SWITCH_DELAY_MS = 500;
 
@@ -264,11 +265,17 @@ export class CameraController {
       if (this.tmpPos.y < minY) this.tmpPos.y = minY;
       this.tmpLook.copy(car.position).add(this.tmpLookOffset);
     } else if (activeCamMode === 1) {
-      this.tmpPos.set(0, 1.28, 1.15).applyMatrix4(car.matrixWorld);
-      this.tmpLook.set(0, 1.12, 16.0).applyMatrix4(car.matrixWorld);
+      this.tmpPos.set(0, 1.24, 1.15).applyMatrix4(car.matrixWorld);
+      this.tmpLook.set(0, 1.06, 16.0).applyMatrix4(car.matrixWorld);
     } else {
-      this.tmpPos.set(0, 1.35, -0.22).applyMatrix4(car.matrixWorld);
-      this.tmpLook.set(0, 1.13, 12.0).applyMatrix4(car.matrixWorld);
+      const eye = car.userData?.cockpitEyePos as
+        | { x: number; y: number; z: number }
+        | undefined;
+      const eyeX = eye ? eye.x : 0.38;
+      const eyeY = eye ? eye.y : 1.38;
+      const eyeZ = eye ? eye.z : -0.04;
+      this.tmpPos.set(eyeX, eyeY, eyeZ).applyMatrix4(car.matrixWorld);
+      this.tmpLook.set(eyeX, eyeY - 0.32, 14.0).applyMatrix4(car.matrixWorld);
     }
 
     if (snap) {
@@ -304,11 +311,17 @@ export class CameraController {
       carState.crashShake = 0;
     }
 
-    const fovBoost =
-      activeCamMode === 0 && !overrideTarget
-        ? THREE.MathUtils.clamp((Math.abs(speedKmh) - 45) * 0.045, 0, MAX_SPEED_FOV_BOOST)
-        : 0;
-    this.updateDynamicFov(BASE_FOV + fovBoost, snap ? 1 : dt);
+    const targetFov =
+      activeCamMode === 2
+        ? COCKPIT_FOV +
+          (!overrideTarget
+            ? THREE.MathUtils.clamp((Math.abs(speedKmh) - 60) * 0.025, 0, 3)
+            : 0)
+        : BASE_FOV +
+          (activeCamMode === 0 && !overrideTarget
+            ? THREE.MathUtils.clamp((Math.abs(speedKmh) - 45) * 0.045, 0, MAX_SPEED_FOV_BOOST)
+            : 0);
+    this.updateDynamicFov(targetFov, snap ? 1 : dt);
 
     this.camera.lookAt(this.camTarget);
     this.updateSunTarget(car.position);
