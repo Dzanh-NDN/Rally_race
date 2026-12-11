@@ -66,6 +66,7 @@ export class InputManager implements CarInputProvider {
   private tmpLook = new THREE.Vector3();
   private tmpOffset = new THREE.Vector3();
   private tmpLookOffset = new THREE.Vector3(0, 1.35, 0);
+  private readonly inputsResult = { throttle: 0, brakeInput: 0, handbrake: false };
 
   constructor(options: InputManagerOptions) {
     this.options = options;
@@ -221,20 +222,21 @@ export class InputManager implements CarInputProvider {
   }
 
   public getInputs(): { throttle: number; brakeInput: number; handbrake: boolean } {
-    const throttle =
+    const res = this.inputsResult;
+    res.throttle =
       this.keys[this.keyBindings.throttle] ||
       (this.controlMode === 'keyboard' && !this.isKeyBound('ArrowUp') && this.keys['ArrowUp']) ||
       (this.controlMode === 'mouse' && this.mouseLeft)
         ? 1
         : 0;
-    const brakeInput =
+    res.brakeInput =
       this.keys[this.keyBindings.brake] ||
       (this.controlMode === 'keyboard' && !this.isKeyBound('ArrowDown') && this.keys['ArrowDown']) ||
       (this.controlMode === 'mouse' && this.mouseRight)
         ? 1
         : 0;
-    const handbrake = !!this.keys[this.keyBindings.handbrake];
-    return { throttle, brakeInput, handbrake };
+    res.handbrake = !!this.keys[this.keyBindings.handbrake];
+    return res;
   }
 
   public updateSteer(dt: number, vx: number, vz: number, isDrifting: boolean): void {

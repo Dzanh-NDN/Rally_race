@@ -6,7 +6,8 @@ import {
   RoomMode,
   SpectateTarget,
 } from '../types/game.types';
-import { buildCarMesh, CarMeshParts } from './CarPhysics';
+import { applyCarMorph, buildCarMesh, CarMeshParts } from './CarPhysics';
+import { disposeObject3D } from './disposeObject3D';
 import { createNameplate, NameplateSprite } from './Nameplate3D';
 import { SocketService } from '../services/socketService';
 import { WorldInstance } from './WorldBuilder';
@@ -21,6 +22,8 @@ export interface StandaloneRemoteCar {
   targetPos: THREE.Vector3;
   targetQuat: THREE.Quaternion;
   speed: number;
+  targetSteer: number;
+  currentSteer: number;
   progress: number;
   finished: boolean;
   finishTimeMs: number | null;
@@ -40,32 +43,22 @@ function applyCarAppearance(
   meshParts: CarMeshParts,
   carConfig: Partial<CarTuningConfig> & { wing?: boolean; fog?: boolean; height?: number } = {}
 ): void {
-  if (carConfig.color !== undefined) {
-    meshParts.paintMat.color.set(carConfig.color || '#d62828');
-  }
-  meshParts.rearWingGroup.visible = Boolean(carConfig.rearWing ?? carConfig.wing);
-  meshParts.fogLightGroup.visible = Boolean(carConfig.fogLights ?? carConfig.fog);
+  const merged: Partial<CarTuningConfig> = {
+    ...carConfig,
+    primaryColor: carConfig.primaryColor ?? carConfig.color,
+    spoilerSize:
+      carConfig.spoilerSize !== undefined
+        ? carConfig.spoilerSize
+        : carConfig.wing
+          ? 0.5
+          : 0,
+    fogLights: carConfig.fogLights ?? carConfig.fog,
+  };
+  applyCarMorph(meshParts, merged);
+  meshParts.headSpotLight.visible = false;
+  meshParts.headFillLight.visible = false;
+  meshParts.brakePointLight.visible = false;
   meshParts.fogSpotLight.visible = false;
-
-  const rideHeight =
-    carConfig.rideHeight !== undefined
-      ? Number(carConfig.rideHeight) || 0
-      : (Number(carConfig.height) || 0) * 0.01;
-  meshParts.chassis.position.y = THREE.MathUtils.clamp(rideHeight, -0.1, 0.18);
-}
-
-function disposeCarGroup(obj: THREE.Object3D): void {
-  obj.traverse((child) => {
-    const mesh = child as THREE.Mesh;
-    if (mesh.isMesh) {
-      mesh.geometry?.dispose();
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => m.dispose());
-      } else {
-        mesh.material?.dispose();
-      }
-    }
-  });
 }
 
 export class RemotePlayerManager {
@@ -111,6 +104,8 @@ export class RemotePlayerManager {
       targetPos: new THREE.Vector3(),
       targetQuat: new THREE.Quaternion(),
       speed: player.speed || 0,
+      targetSteer: player.steer || 0,
+      currentSteer: player.steer || 0,
       progress: player.progress || 0,
       finished: Boolean(player.finished),
       finishTimeMs: typeof player.finishTimeMs === 'number' ? player.finishTimeMs : null,
@@ -128,7 +123,7 @@ export class RemotePlayerManager {
     if (!entry) return;
     entry.nameplate?.userData?.dispose?.();
     this.scene.remove(entry.mesh);
-    disposeCarGroup(entry.mesh);
+    disposeObject3D(entry.mesh);
     this.standaloneCars.delete(playerId);
   }
 
@@ -159,6 +154,9 @@ export class RemotePlayerManager {
       entry.targetQuat.setFromEuler(this.tempEuler);
     }
     entry.speed = Number(data.speed) || 0;
+    if (data.steer !== undefined) {
+      entry.targetSteer = THREE.MathUtils.clamp(Number(data.steer) || 0, -0.8, 0.8);
+    }
     if (typeof data.progress === 'number' && !entry.finished) {
       entry.progress = data.progress;
     }
@@ -169,15 +167,18 @@ export class RemotePlayerManager {
 
     if (!dt || this.standaloneCars.size === 0) return;
     const alpha = 1 - Math.exp(-dt * 15);
+    const wheelSteerAlpha = 1 - Math.exp(-dt * 18);
     for (const entry of this.standaloneCars.values()) {
       entry.mesh.position.lerp(entry.targetPos, alpha);
       entry.mesh.quaternion.slerp(entry.targetQuat, alpha);
+      entry.currentSteer += (entry.targetSteer - entry.currentSteer) * wheelSteerAlpha;
 
       const wheels = entry.meshParts.wheels;
-      if (wheels && entry.speed && entry.mesh.visible) {
-        const spin = (entry.speed * dt) / 0.4;
+      if (wheels && entry.mesh.visible) {
+        const spin = entry.speed ? (entry.speed * dt) / Math.max(0.2, entry.meshParts.wheelRadius) : 0;
         for (let i = 0; i < wheels.length; i++) {
-          wheels[i].wheel.rotation.x += spin;
+          if (spin) wheels[i].wheel.rotation.x += spin;
+          if (wheels[i].front) wheels[i].pivot.rotation.y = -entry.currentSteer * 1.1;
         }
       }
     }

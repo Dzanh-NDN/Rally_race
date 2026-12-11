@@ -3,6 +3,8 @@ import { io, Socket } from 'socket.io-client';
 import {
   AdminVerifyResult,
   CarTuningConfig,
+  CompactPlayerMovedTuple,
+  CompactPlayerMoveTuple,
   LobbyRoomSummary,
   MapId,
   normalizeMapId,
@@ -13,7 +15,8 @@ import {
   RoomMode,
   RoomStatus,
 } from '../types/game.types';
-import { buildCarMesh, CarMeshParts } from '../engine/CarPhysics';
+import { applyCarMorph, buildCarMesh, CarMeshParts } from '../engine/CarPhysics';
+import { disposeObject3D } from '../engine/disposeObject3D';
 import { createNameplate, NameplateSprite } from '../engine/Nameplate3D';
 import { WorldInstance } from '../engine/WorldBuilder';
 
@@ -52,6 +55,8 @@ export interface RemotePlayerEntry {
   targetPos: THREE.Vector3;
   targetQuat: THREE.Quaternion;
   speed: number;
+  targetSteer: number;
+  currentSteer: number;
   progress: number;
   finished: boolean;
   finishTimeMs: number | null;
@@ -67,6 +72,7 @@ export interface OutgoingPlayerMove {
   qw: number;
   gear: number;
   speed: number;
+  steer?: number;
   progress?: number;
   finished?: boolean;
   finishTimeMs?: number | null;
@@ -111,36 +117,30 @@ function applyRemoteCarConfig(
 ): void {
   if (!meshParts) return;
 
-  if (carConfig.color !== undefined) {
-    meshParts.paintMat.color.set(carConfig.color || '#d62828');
-  }
-
-  const hasWing = Boolean(carConfig.rearWing ?? carConfig.wing);
-  meshParts.rearWingGroup.visible = hasWing;
-
-  const hasFog = Boolean(carConfig.fogLights ?? carConfig.fog);
-  meshParts.fogLightGroup.visible = hasFog;
+  const merged: Partial<CarTuningConfig> = {
+    ...carConfig,
+    primaryColor: carConfig.primaryColor ?? carConfig.color,
+    spoilerSize:
+      carConfig.spoilerSize !== undefined
+        ? carConfig.spoilerSize
+        : carConfig.wing
+          ? 0.5
+          : 0,
+    fogLights: carConfig.fogLights ?? carConfig.fog,
+  };
+  applyCarMorph(meshParts, merged);
+  meshParts.headSpotLight.visible = false;
+  meshParts.headFillLight.visible = false;
+  meshParts.brakePointLight.visible = false;
   meshParts.fogSpotLight.visible = false;
-
-  const rideHeight =
-    carConfig.rideHeight !== undefined
-      ? Number(carConfig.rideHeight) || 0
-      : (Number(carConfig.height) || 0) * 0.01;
-  meshParts.chassis.position.y = THREE.MathUtils.clamp(rideHeight, -0.1, 0.18);
 }
 
-function disposeObject3D(obj: THREE.Object3D): void {
-  obj.traverse((child) => {
-    const mesh = child as THREE.Mesh;
-    if (mesh.isMesh) {
-      mesh.geometry?.dispose();
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => m.dispose());
-      } else {
-        mesh.material?.dispose();
-      }
-    }
-  });
+function round2(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function round4(n: number): number {
+  return Math.round((Number(n) || 0) * 10000) / 10000;
 }
 
 export class SocketService {
@@ -159,7 +159,11 @@ export class SocketService {
   private lastSendTime = 0;
   private pendingJoinHandler: (() => void) | null = null;
   private isJoining = false;
-  private readonly SEND_INTERVAL_MS = 33;
+  private readonly SEND_INTERVAL_MS = 50; // 20Hz
+  private readonly HEARTBEAT_INTERVAL_MS = 1000;
+  private readonly moveTuple: CompactPlayerMoveTuple = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0];
+  private readonly lastSentTuple: CompactPlayerMoveTuple = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0];
+  private hasSentMove = false;
   private remotePlayers = new Map<string, RemotePlayerEntry>();
   private tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -279,6 +283,9 @@ export class SocketService {
       entry.targetQuat.setFromEuler(this.tempEuler);
     }
     entry.speed = Number(data.speed) || 0;
+    if (data.steer !== undefined) {
+      entry.targetSteer = THREE.MathUtils.clamp(Number(data.steer) || 0, -0.8, 0.8);
+    }
     // Trạng thái 'finished' của remote CHỈ đổi qua sự kiện 'player_finished' của server.
     if (typeof data.progress === 'number' && !entry.finished) entry.progress = data.progress;
   }
@@ -289,7 +296,7 @@ export class SocketService {
       this.removeRemotePlayer(player.id);
     }
 
-    const meshParts = buildCarMesh(player.carConfig?.color || '#d62828');
+    const meshParts = buildCarMesh(player.carConfig || '#d62828');
     applyRemoteCarConfig(meshParts, player.carConfig || {});
 
     const nameplate = createNameplate(player.name || 'Racer');
@@ -298,6 +305,7 @@ export class SocketService {
     const isFinished = Boolean(player.finished);
     meshParts.car.visible = !isFinished;
 
+    const initialSteer = THREE.MathUtils.clamp(Number(player.steer) || 0, -0.8, 0.8);
     const entry: RemotePlayerEntry = {
       id: player.id,
       name: player.name || 'Racer',
@@ -308,6 +316,8 @@ export class SocketService {
       targetPos: new THREE.Vector3(),
       targetQuat: new THREE.Quaternion(),
       speed: 0,
+      targetSteer: initialSteer,
+      currentSteer: initialSteer,
       progress: player.progress || 0,
       finished: isFinished,
       finishTimeMs: typeof player.finishTimeMs === 'number' ? player.finishTimeMs : null,
@@ -329,6 +339,8 @@ export class SocketService {
       this.tempEuler.set(spawn.pitch, spawn.yaw, 0);
       entry.targetQuat.setFromEuler(this.tempEuler);
       entry.speed = 0;
+      entry.targetSteer = 0;
+      entry.currentSteer = 0;
       entry.progress = 0;
       entry.finished = false;
       entry.finishTimeMs = null;
@@ -412,24 +424,80 @@ export class SocketService {
       });
     });
 
-    s.on('player_moved', (data) => {
-      const entry = this.remotePlayers.get(data?.id);
+    s.on('player_moved', (raw: CompactPlayerMovedTuple | (Partial<PlayerState> & { id?: string })) => {
+      if (!raw) return;
+      let id: string | undefined;
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      let qx = 0;
+      let qy = 0;
+      let qz = 0;
+      let qw = 1;
+      let gear: number | undefined;
+      let speed = 0;
+      let steer = 0;
+      let progress: number | undefined;
+      let driftScore: number | undefined;
+      let driftRings: number | undefined;
+
+      if (Array.isArray(raw)) {
+        id = typeof raw[0] === 'string' ? raw[0] : undefined;
+        x = Number(raw[1]) || 0;
+        y = Number(raw[2]) || 0;
+        z = Number(raw[3]) || 0;
+        qx = Number(raw[4]) || 0;
+        qy = Number(raw[5]) || 0;
+        qz = Number(raw[6]) || 0;
+        qw = raw[7] !== undefined ? Number(raw[7]) : 1;
+        gear = Number(raw[8]);
+        speed = Number(raw[9]) || 0;
+        steer = Number(raw[10]) || 0;
+        progress = typeof raw[11] === 'number' ? raw[11] : undefined;
+        driftScore = typeof raw[12] === 'number' ? raw[12] : undefined;
+        driftRings = typeof raw[13] === 'number' ? raw[13] : undefined;
+      } else {
+        id = raw.id;
+        x = Number(raw.x) || 0;
+        y = Number(raw.y) || 0;
+        z = Number(raw.z) || 0;
+        qx = Number(raw.qx) || 0;
+        qy = Number(raw.qy) || 0;
+        qz = Number(raw.qz) || 0;
+        qw = raw.qw !== undefined ? Number(raw.qw) : 1;
+        gear = raw.gear;
+        speed = Number(raw.speed) || 0;
+        steer = Number(raw.steer) || 0;
+        progress = typeof raw.progress === 'number' ? raw.progress : undefined;
+        driftScore = typeof raw.driftScore === 'number' ? raw.driftScore : undefined;
+        driftRings = typeof raw.driftRings === 'number' ? raw.driftRings : undefined;
+      }
+
+      if (!id) return;
+      const entry = this.remotePlayers.get(id);
       if (entry) {
-        this.applyTransformFromData(entry, data);
+        entry.targetPos.set(x, y, z);
+        entry.targetQuat.set(qx, qy, qz, qw).normalize();
+        entry.speed = speed;
+        entry.targetSteer = THREE.MathUtils.clamp(steer, -0.8, 0.8);
+        if (progress !== undefined && !entry.finished) {
+          entry.progress = progress;
+        }
         if (entry.finished) {
           entry.mesh.visible = false;
         }
       }
-      const p = data?.id ? this.roomPlayersData[data.id] : undefined;
+      const p = this.roomPlayersData[id];
       if (p) {
-        p.x = Number(data.x) || 0;
-        p.y = Number(data.y) || 0;
-        p.z = Number(data.z) || 0;
-        p.gear = data.gear ?? p.gear;
-        p.speed = Number(data.speed) || 0;
-        if (typeof data.progress === 'number' && !p.finished) p.progress = data.progress;
-        if (typeof data.driftScore === 'number') p.driftScore = data.driftScore;
-        if (typeof data.driftRings === 'number') p.driftRings = data.driftRings;
+        p.x = x;
+        p.y = y;
+        p.z = z;
+        if (typeof gear === 'number' && Number.isFinite(gear)) p.gear = gear;
+        p.speed = speed;
+        p.steer = steer;
+        if (progress !== undefined && !p.finished) p.progress = progress;
+        if (driftScore !== undefined) p.driftScore = driftScore;
+        if (driftRings !== undefined) p.driftRings = driftRings;
       }
     });
 
@@ -750,6 +818,8 @@ export class SocketService {
 
   public leaveRoom(): void {
     this.isJoining = false;
+    this.hasSentMove = false;
+    this.lastSendTime = 0;
     if (this.socket && this.socket.connected && this.currentRoomId) {
       this.socket.emit('leave_room');
     }
@@ -762,26 +832,62 @@ export class SocketService {
   public sendPlayerState(state: OutgoingPlayerMove, force = false): void {
     if (!this.socket || !this.socket.connected || !this.currentRoomId || !state) return;
     const now = performance.now();
-    if (!force && now - this.lastSendTime < this.SEND_INTERVAL_MS) return;
+    const elapsed = now - this.lastSendTime;
+    if (!force && elapsed < this.SEND_INTERVAL_MS) return;
+
+    const tuple = this.moveTuple;
+    tuple[0] = round2(state.x);
+    tuple[1] = round2(state.y);
+    tuple[2] = round2(state.z);
+    tuple[3] = round2(state.qx);
+    tuple[4] = round2(state.qy);
+    tuple[5] = round2(state.qz);
+    tuple[6] = round2(state.qw);
+    tuple[7] = Math.round(Number(state.gear) || 1);
+    tuple[8] = round2(state.speed);
+    tuple[9] = round2(state.steer ?? 0);
+    tuple[10] = round4(state.progress ?? 0);
+    tuple[11] = Math.max(0, Math.round(Number(state.driftScore) || 0));
+    tuple[12] = Math.max(0, Math.round(Number(state.driftRings) || 0));
+
+    if (!force && this.hasSentMove) {
+      const isStationary = Math.abs(tuple[8]) < 0.05;
+      let unchanged = true;
+      for (let i = 0; i < 13; i++) {
+        if (tuple[i] !== this.lastSentTuple[i]) {
+          unchanged = false;
+          break;
+        }
+      }
+      if (isStationary && unchanged && elapsed < this.HEARTBEAT_INTERVAL_MS) {
+        return;
+      }
+    }
+
     this.lastSendTime = now;
+    this.hasSentMove = true;
+    for (let i = 0; i < 13; i++) {
+      this.lastSentTuple[i] = tuple[i];
+    }
 
     if (this.myPlayerId && this.roomPlayersData[this.myPlayerId]) {
       const me = this.roomPlayersData[this.myPlayerId];
-      me.x = state.x;
-      me.y = state.y;
-      me.z = state.z;
-      me.gear = state.gear;
-      me.speed = state.speed;
-      if (typeof state.progress === 'number') me.progress = state.progress;
+      me.x = tuple[0];
+      me.y = tuple[1];
+      me.z = tuple[2];
+      me.gear = tuple[7];
+      me.speed = tuple[8];
+      me.steer = tuple[9];
+      if (typeof state.progress === 'number') me.progress = tuple[10];
       if (typeof state.finished === 'boolean') me.finished = state.finished;
       if (typeof state.finishTimeMs === 'number' || state.finishTimeMs === null) {
         me.finishTimeMs = state.finishTimeMs;
       }
-      if (typeof state.driftScore === 'number') me.driftScore = state.driftScore;
-      if (typeof state.driftRings === 'number') me.driftRings = state.driftRings;
+      if (typeof state.driftScore === 'number') me.driftScore = tuple[11];
+      if (typeof state.driftRings === 'number') me.driftRings = tuple[12];
     }
 
-    this.socket.emit('player_move', state);
+    this.socket.emit('player_move', tuple);
   }
 
   /** Báo cho server biết xe của CHÍNH MÌNH đã cán vạch đích (server dùng socket.id người gửi). */
@@ -811,15 +917,20 @@ export class SocketService {
   public update(dt: number): void {
     if (!dt || this.remotePlayers.size === 0) return;
     const alpha = 1 - Math.exp(-dt * 15);
+    const wheelSteerAlpha = 1 - Math.exp(-dt * 18);
     for (const entry of this.remotePlayers.values()) {
       entry.mesh.position.lerp(entry.targetPos, alpha);
       entry.mesh.quaternion.slerp(entry.targetQuat, alpha);
+      entry.currentSteer += (entry.targetSteer - entry.currentSteer) * wheelSteerAlpha;
 
       const wheels = entry.meshParts?.wheels;
-      if (wheels && entry.speed && entry.mesh.visible) {
-        const spin = (entry.speed * dt) / 0.4;
+      if (wheels && entry.mesh.visible) {
+        const spin = entry.speed
+          ? (entry.speed * dt) / Math.max(0.2, entry.meshParts.wheelRadius || 0.4)
+          : 0;
         for (let i = 0; i < wheels.length; i++) {
-          wheels[i].wheel.rotation.x += spin;
+          if (spin) wheels[i].wheel.rotation.x += spin;
+          if (wheels[i].front) wheels[i].pivot.rotation.y = -entry.currentSteer * 1.1;
         }
       }
     }

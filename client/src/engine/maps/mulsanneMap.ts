@@ -3,6 +3,7 @@ import {
   CurveSample,
   MapAtmosphereConfig,
   Obstacle,
+  RoadInfo,
   SpawnTransform,
   SurfaceInfo,
   WorldInstance,
@@ -135,8 +136,11 @@ export function buildMulsanneWorld(scene: THREE.Scene): WorldInstance {
 
   const getClosestRoadInfo = createSpatialRoadLookup(samples, MULSANNE_SAMPLES, curve, true);
 
+  const tmpRoad: RoadInfo = { dist: 0, roadY: 0, u: 0, lat: 0, idx: 0 };
+  const defaultSurf: SurfaceInfo = { y: 0.04, rough: 0.01, surface: '', grip: 1.55 };
+
   function getTerrainHeight(x: number, z: number): number {
-    const info = getClosestRoadInfo(x, z);
+    const info = getClosestRoadInfo(x, z, tmpRoad);
     if (info.dist <= BARRIER_OFF + 8) return 0;
     const w = smoothstep(BARRIER_OFF + 8, BARRIER_OFF + 52, info.dist);
     const hill =
@@ -146,49 +150,46 @@ export function buildMulsanneWorld(scene: THREE.Scene): WorldInstance {
     return Math.max(0, hill * w);
   }
 
-  function getSurfaceInfo(x: number, z: number): SurfaceInfo {
-    const info = getClosestRoadInfo(x, z);
+  function getSurfaceInfo(x: number, z: number, out?: SurfaceInfo): SurfaceInfo {
+    const info = getClosestRoadInfo(x, z, tmpRoad);
+    const res = out ?? defaultSurf;
+    res.drag = undefined;
     const absLat = Math.abs(info.lat);
     if (absLat <= TRACK_HALF) {
       if (z >= GRAVEL_Z) {
-        return {
-          y: 0.02,
-          rough: 0.65,
-          surface: 'Bẫy sỏi giảm tốc',
-          grip: 0.85,
-          drag: 5.5,
-        };
+        res.y = 0.02;
+        res.rough = 0.65;
+        res.surface = 'Bẫy sỏi giảm tốc';
+        res.grip = 0.85;
+        res.drag = 5.5;
+        return res;
       }
       if (z >= FINISH_Z) {
-        return {
-          y: 0.04,
-          rough: 0.12,
-          surface: 'Đoạn giảm tốc',
-          grip: 1.1,
-          drag: 1.4,
-        };
+        res.y = 0.04;
+        res.rough = 0.12;
+        res.surface = 'Đoạn giảm tốc';
+        res.grip = 1.1;
+        res.drag = 1.4;
+        return res;
       }
-      return {
-        y: 0.04,
-        rough: 0.01,
-        surface: 'Đường đua Mulsanne',
-        grip: 1.55,
-      };
+      res.y = 0.04;
+      res.rough = 0.01;
+      res.surface = 'Đường đua Mulsanne';
+      res.grip = 1.55;
+      return res;
     }
     if (absLat <= TRACK_EDGE) {
-      return {
-        y: 0.065,
-        rough: 0.22,
-        surface: 'Lề đỏ-trắng',
-        grip: 1.15,
-      };
+      res.y = 0.065;
+      res.rough = 0.22;
+      res.surface = 'Lề đỏ-trắng';
+      res.grip = 1.15;
+      return res;
     }
-    return {
-      y: getTerrainHeight(x, z),
-      rough: 0.7,
-      surface: 'Ngoài đường',
-      grip: 0.72,
-    };
+    res.y = getTerrainHeight(x, z);
+    res.rough = 0.7;
+    res.surface = 'Ngoài đường';
+    res.grip = 0.72;
+    return res;
   }
 
   function getFreeRoamSpawn(): SpawnTransform {
@@ -413,20 +414,26 @@ export function buildMulsanneWorld(scene: THREE.Scene): WorldInstance {
 
     // 5 ô xuất phát
     const lineMat = new THREE.MeshLambertMaterial({ color: 0xffb703, flatShading: true });
+    const gridBarInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.02, 1), lineMat, 15);
+    const gDummy = new THREE.Object3D();
+    let barIdx = 0;
     for (let slot = 0; slot < 5; slot++) {
       const gSpawn = getGridSpawn(slot);
-      const boxGroup = new THREE.Group();
-      const frontBar = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.02, 0.18), lineMat);
-      frontBar.position.set(0, 0.054, 2.0);
-      const leftBar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 1.4), lineMat);
-      leftBar.position.set(-1.02, 0.054, 1.35);
-      const rightBar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 1.4), lineMat);
-      rightBar.position.set(1.02, 0.054, 1.35);
-      boxGroup.add(frontBar, leftBar, rightBar);
-      boxGroup.position.set(gSpawn.x, 0, gSpawn.z);
-      boxGroup.rotation.y = gSpawn.yaw;
-      root.add(boxGroup);
+      const cosY = Math.cos(gSpawn.yaw);
+      const sinY = Math.sin(gSpawn.yaw);
+      const addBar = (lx: number, lz: number, sx: number, sz: number) => {
+        gDummy.position.set(gSpawn.x + lx * cosY + lz * sinY, 0.054, gSpawn.z - lx * sinY + lz * cosY);
+        gDummy.rotation.set(0, gSpawn.yaw, 0);
+        gDummy.scale.set(sx, 1, sz);
+        gDummy.updateMatrix();
+        gridBarInst.setMatrixAt(barIdx++, gDummy.matrix);
+      };
+      addBar(0, 2.0, 2.2, 0.18);
+      addBar(-1.02, 1.35, 0.16, 1.4);
+      addBar(1.02, 1.35, 0.16, 1.4);
     }
+    gridBarInst.instanceMatrix.needsUpdate = true;
+    root.add(gridBarInst);
   }
 
   // Cổng về đích (z = 2750)
@@ -449,7 +456,13 @@ export function buildMulsanneWorld(scene: THREE.Scene): WorldInstance {
 
   // Biển báo khoảng cách phanh trước 2 Chicane (300m, 200m, 100m)
   {
+    const signDummy = new THREE.Object3D();
     const postMat = new THREE.MeshLambertMaterial({ color: 0x37474f, flatShading: true });
+    const postInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.32, 3.8, 0.32), postMat, 12);
+    const boardInst = new THREE.InstancedMesh(new THREE.BoxGeometry(3.4, 1.4, 0.22), postMat, 12);
+    const faceGeo = new THREE.PlaneGeometry(3.15, 1.2);
+    let sIdx = 0;
+
     const chicaneEntries = [
       { entryZ: 835, label: 'CHICANE 1 AHEAD · BRAKE' },
       { entryZ: 1770, label: 'CHICANE 2 AHEAD · BRAKE' },
@@ -469,27 +482,32 @@ export function buildMulsanneWorld(scene: THREE.Scene): WorldInstance {
         const faceMat = new THREE.MeshLambertMaterial({ map: signTex, flatShading: true });
 
         [-1, 1].forEach((side) => {
-          const pylon = new THREE.Group();
-          const post = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.8, 0.32), postMat);
-          post.position.set(0, 1.9, 0);
-          post.castShadow = true;
-          pylon.add(post);
+          const px = side * (BARRIER_OFF + 1.1);
+          signDummy.position.set(px, 1.9, z);
+          signDummy.rotation.set(0, 0, 0);
+          signDummy.scale.set(1, 1, 1);
+          signDummy.updateMatrix();
+          postInst.setMatrixAt(sIdx, signDummy.matrix);
 
-          const board = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.4, 0.22), postMat);
-          board.position.set(-side * 1.1, 3.3, 0);
-          board.castShadow = true;
-          pylon.add(board);
+          signDummy.position.set(px - side * 1.1, 3.3, z);
+          signDummy.updateMatrix();
+          boardInst.setMatrixAt(sIdx, signDummy.matrix);
+          sIdx++;
 
-          const face = new THREE.Mesh(new THREE.PlaneGeometry(3.15, 1.2), faceMat);
-          face.position.set(-side * 1.1, 3.3, -0.13);
+          const face = new THREE.Mesh(faceGeo, faceMat);
+          face.position.set(px - side * 1.1, 3.3, z - 0.13);
           face.rotation.y = Math.PI;
-          pylon.add(face);
-
-          pylon.position.set(side * (BARRIER_OFF + 1.1), 0, z);
-          root.add(pylon);
+          root.add(face);
         });
       }
     }
+    postInst.instanceMatrix.needsUpdate = true;
+    postInst.castShadow = true;
+    postInst.frustumCulled = false;
+    boardInst.instanceMatrix.needsUpdate = true;
+    boardInst.castShadow = true;
+    boardInst.frustumCulled = false;
+    root.add(postInst, boardInst);
   }
 
   // Hàng rào thép & lốp bảo vệ hai bên tuyến + hàng rào chặn cuối đường
@@ -551,18 +569,31 @@ export function buildMulsanneWorld(scene: THREE.Scene): WorldInstance {
     }
 
     // Rào chắn cuối khu vực giảm tốc
-    const endRedMat = new THREE.MeshLambertMaterial({ color: 0xd62828, flatShading: true });
-    const endWhiteMat = new THREE.MeshLambertMaterial({ color: 0xf4f5f7, flatShading: true });
+    const endBlocksX: number[] = [];
     for (let wx = -TRACK_HALF - 1; wx <= TRACK_HALF + 1; wx += 2.0) {
-      const block = new THREE.Mesh(
-        new THREE.BoxGeometry(1.9, 1.35, 1.4),
-        Math.round(wx) % 4 === 0 ? endRedMat : endWhiteMat
-      );
-      block.position.set(wx, 0.675, END_BARRIER_Z);
-      block.castShadow = true;
-      root.add(block);
+      endBlocksX.push(wx);
       obstacles.push({ x: wx, z: END_BARRIER_Z, r: 1.0, type: 'barrier' });
     }
+    const endWallMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+    const endWallInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1.9, 1.35, 1.4),
+      endWallMat,
+      endBlocksX.length
+    );
+    const redColor = new THREE.Color(0xd62828);
+    const whiteColor = new THREE.Color(0xf4f5f7);
+    endBlocksX.forEach((wx, i) => {
+      dummy.position.set(wx, 0.675, END_BARRIER_Z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      endWallInst.setMatrixAt(i, dummy.matrix);
+      endWallInst.setColorAt(i, Math.round(wx) % 4 === 0 ? redColor : whiteColor);
+    });
+    endWallInst.instanceMatrix.needsUpdate = true;
+    if (endWallInst.instanceColor) endWallInst.instanceColor.needsUpdate = true;
+    endWallInst.castShadow = true;
+    root.add(endWallInst);
   }
 
   // Rừng thông Low Poly dọc hai bên đại lộ Mulsanne

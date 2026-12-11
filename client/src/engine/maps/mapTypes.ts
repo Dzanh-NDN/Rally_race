@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MapId } from '../../types/game.types';
+import { disposeObject3D } from '../disposeObject3D';
 
 export const ROAD_HALF = 3.5;
 export const DITCH_W = 1.0;
@@ -113,9 +114,9 @@ export interface WorldInstance {
   resetDriftRings: () => void;
   knockProp: (prop: KnockableProp, carVx: number, carVz: number) => void;
   updateKnockableProps: (dt: number) => void;
-  getClosestRoadInfo: (x: number, z: number) => RoadInfo;
+  getClosestRoadInfo: (x: number, z: number, out?: RoadInfo) => RoadInfo;
   getTerrainHeight: (x: number, z: number) => number;
-  getSurfaceInfo: (x: number, z: number) => SurfaceInfo;
+  getSurfaceInfo: (x: number, z: number, out?: SurfaceInfo) => SurfaceInfo;
   getFreeRoamSpawn: () => SpawnTransform;
   getGridSpawn: (slotIndex?: number) => SpawnTransform;
   getFinishLineSpawn: (distBefore?: number) => SpawnTransform;
@@ -210,19 +211,14 @@ export function createSignTexture(
 }
 
 export function disposeGroupResources(root: THREE.Group, textures: THREE.Texture[]): void {
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh) {
-      mesh.geometry?.dispose();
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => m.dispose());
-      } else {
-        mesh.material?.dispose();
-      }
-    }
-  });
-  textures.forEach((t) => t.dispose());
+  const extraMaterials = Array.isArray(root.userData?.extraMaterials)
+    ? (root.userData.extraMaterials as THREE.Material[])
+    : [];
+  disposeObject3D(root, extraMaterials, textures);
 }
+
+const GRID_BIAS = 32768;
+const GRID_STRIDE = 65536;
 
 export function createSpatialRoadLookup(
   samples: CurveSample[],
@@ -230,25 +226,33 @@ export function createSpatialRoadLookup(
   curve: THREE.CatmullRomCurve3,
   isOpenTrack = false
 ) {
-  const roadGrid = new Map<string, number[]>();
+  const roadGrid = new Map<number, number[]>();
   for (let i = 0; i < sampleCount; i++) {
     const { p } = samples[i];
-    const key = Math.floor(p.x / CELL) + ',' + Math.floor(p.z / CELL);
-    if (!roadGrid.has(key)) roadGrid.set(key, []);
-    roadGrid.get(key)!.push(i);
+    const key = (Math.floor(p.x / CELL) + GRID_BIAS) * GRID_STRIDE + (Math.floor(p.z / CELL) + GRID_BIAS);
+    let bucket = roadGrid.get(key);
+    if (!bucket) {
+      bucket = [];
+      roadGrid.set(key, bucket);
+    }
+    bucket.push(i);
   }
 
-  return function getClosestRoadInfo(x: number, z: number): RoadInfo {
+  const defaultOut: RoadInfo = { dist: 0, roadY: 0, u: 0, lat: 0, idx: 0 };
+
+  return function getClosestRoadInfo(x: number, z: number, out?: RoadInfo): RoadInfo {
     const cx = Math.floor(x / CELL);
     const cz = Math.floor(z / CELL);
     let bestIdx = -1;
     let bestDistSq = Infinity;
 
     for (let i = -2; i <= 2; i++) {
+      const rowKey = (cx + i + GRID_BIAS) * GRID_STRIDE;
       for (let j = -2; j <= 2; j++) {
-        const arr = roadGrid.get(cx + i + ',' + (cz + j));
+        const arr = roadGrid.get(rowKey + (cz + j + GRID_BIAS));
         if (!arr) continue;
-        for (const idx of arr) {
+        for (let k = 0; k < arr.length; k++) {
+          const idx = arr[k];
           const p = samples[idx].p;
           const dx = p.x - x;
           const dz = p.z - z;
@@ -279,7 +283,8 @@ export function createSpatialRoadLookup(
     let bestU = samples[bestIdx].u;
     let bestLat = 0;
 
-    for (const offset of [-1, 0]) {
+    for (let oIdx = 0; oIdx < 2; oIdx++) {
+      const offset = oIdx === 0 ? -1 : 0;
       let i0: number;
       let i1: number;
       if (isOpenTrack) {
@@ -314,13 +319,13 @@ export function createSpatialRoadLookup(
     }
 
     void curve;
-    return {
-      dist: bestDist,
-      roadY: bestRoadY,
-      u: isOpenTrack ? THREE.MathUtils.clamp(bestU, 0, 1) : bestU % 1,
-      lat: bestLat,
-      idx: bestIdx,
-    };
+    const res = out ?? defaultOut;
+    res.dist = bestDist;
+    res.roadY = bestRoadY;
+    res.u = isOpenTrack ? THREE.MathUtils.clamp(bestU, 0, 1) : bestU % 1;
+    res.lat = bestLat;
+    res.idx = bestIdx;
+    return res;
   };
 }
 
@@ -333,17 +338,29 @@ export function buildCheckerLine(
 ): THREE.Group {
   const group = new THREE.Group();
   const tileW = width / cols;
-  const wMat = new THREE.MeshLambertMaterial({ color: 0xf5f5f5, flatShading: true });
-  const bMat = new THREE.MeshLambertMaterial({ color: 0x16181c, flatShading: true });
+  const tileMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
   const tileGeo = new THREE.BoxGeometry(tileW, 0.03, tileD);
+  const inst = new THREE.InstancedMesh(tileGeo, tileMat, rows * cols);
+  const dummy = new THREE.Object3D();
+  const white = new THREE.Color(0xf5f5f5);
+  const black = new THREE.Color(0x16181c);
+  let idx = 0;
+
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const m = new THREE.Mesh(tileGeo, (r + c) % 2 ? bMat : wMat);
-      m.position.set((c - cols / 2 + 0.5) * tileW, y, (r - (rows - 1) / 2) * tileD);
-      m.receiveShadow = true;
-      group.add(m);
+      dummy.position.set((c - cols / 2 + 0.5) * tileW, y, (r - (rows - 1) / 2) * tileD);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(idx, dummy.matrix);
+      inst.setColorAt(idx, (r + c) % 2 ? black : white);
+      idx++;
     }
   }
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  inst.receiveShadow = true;
+  group.add(inst);
   return group;
 }
 
@@ -357,27 +374,39 @@ export function buildGantryArch(
   const arch = new THREE.Group();
   const halfSpan = spanWidth / 2 + 1.1;
   const height = 6.8;
+  const dummy = new THREE.Object3D();
 
   const steelMat = new THREE.MeshLambertMaterial({ color: 0x2f3540, flatShading: true });
-  const redMat = new THREE.MeshLambertMaterial({ color: 0xd62828, flatShading: true });
-  const whiteMat = new THREE.MeshLambertMaterial({ color: 0xf4f5f7, flatShading: true });
+  const pillarSegMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
 
-  [-halfSpan, halfSpan].forEach((px) => {
-    const base = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.8, 1.1), steelMat);
-    base.position.set(px, 0.4, 0);
-    base.castShadow = true;
-    arch.add(base);
+  const baseInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 0.8, 1.1), steelMat, 2);
+  baseInst.castShadow = true;
+  const segInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.62, 1.0, 0.62), pillarSegMat, 12);
+  segInst.castShadow = true;
+
+  const redColor = new THREE.Color(0xd62828);
+  const whiteColor = new THREE.Color(0xf4f5f7);
+  let segIdx = 0;
+
+  [-halfSpan, halfSpan].forEach((px, bIdx) => {
+    dummy.position.set(px, 0.4, 0);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    baseInst.setMatrixAt(bIdx, dummy.matrix);
 
     for (let seg = 0; seg < 6; seg++) {
-      const segMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(0.62, 1.0, 0.62),
-        seg % 2 === 0 ? redMat : whiteMat
-      );
-      segMesh.position.set(px, 1.3 + seg * 1.0, 0);
-      segMesh.castShadow = true;
-      arch.add(segMesh);
+      dummy.position.set(px, 1.3 + seg * 1.0, 0);
+      dummy.updateMatrix();
+      segInst.setMatrixAt(segIdx, dummy.matrix);
+      segInst.setColorAt(segIdx, seg % 2 === 0 ? redColor : whiteColor);
+      segIdx++;
     }
   });
+  baseInst.instanceMatrix.needsUpdate = true;
+  segInst.instanceMatrix.needsUpdate = true;
+  if (segInst.instanceColor) segInst.instanceColor.needsUpdate = true;
+  arch.add(baseInst, segInst);
 
   const beam = new THREE.Mesh(new THREE.BoxGeometry(spanWidth + 3.0, 0.65, 0.8), steelMat);
   beam.position.set(0, height + 0.1, 0);
@@ -393,11 +422,12 @@ export function buildGantryArch(
   board.castShadow = true;
   arch.add(board);
 
-  const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(boardWidth - 0.3, 1.75), bannerMat);
+  const faceGeo = new THREE.PlaneGeometry(boardWidth - 0.3, 1.75);
+  const frontFace = new THREE.Mesh(faceGeo, bannerMat);
   frontFace.position.set(0, height - 0.8, 0.14);
   arch.add(frontFace);
 
-  const backFace = new THREE.Mesh(new THREE.PlaneGeometry(boardWidth - 0.3, 1.75), bannerMat);
+  const backFace = new THREE.Mesh(faceGeo, bannerMat);
   backFace.position.set(0, height - 0.8, -0.14);
   backFace.rotation.y = Math.PI;
   arch.add(backFace);
@@ -411,17 +441,24 @@ export function buildGantryArch(
       flatShading: true,
     });
     const podCount = 5;
+    const podInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.68, 0.9, 0.35), podMat, podCount);
+    const bulbInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.2, 0.2, 0.4, 8), lightMat, podCount);
     for (let i = 0; i < podCount; i++) {
       const lx = (i - (podCount - 1) / 2) * 1.15;
-      const box = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.9, 0.35), podMat);
-      box.position.set(lx, height - 2.3, 0);
-      arch.add(box);
+      dummy.position.set(lx, height - 2.3, 0);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      podInst.setMatrixAt(i, dummy.matrix);
 
-      const bulbFront = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.4, 8), lightMat);
-      bulbFront.rotation.x = Math.PI / 2;
-      bulbFront.position.set(lx, height - 2.3, 0.02);
-      arch.add(bulbFront);
+      dummy.position.set(lx, height - 2.3, 0.02);
+      dummy.rotation.set(Math.PI / 2, 0, 0);
+      dummy.updateMatrix();
+      bulbInst.setMatrixAt(i, dummy.matrix);
     }
+    podInst.instanceMatrix.needsUpdate = true;
+    bulbInst.instanceMatrix.needsUpdate = true;
+    arch.add(podInst, bulbInst);
   }
 
   return arch;
@@ -468,6 +505,11 @@ export function buildDriftRingsAtIndices(
     depthWrite: false,
   });
   const pylonMat = new THREE.MeshLambertMaterial({ color: 0x222831, flatShading: true });
+  const existingExtra = Array.isArray(root.userData.extraMaterials)
+    ? (root.userData.extraMaterials as THREE.Material[])
+    : [];
+  existingExtra.push(amberRingMat, amberGlowMat, greenRingMat, greenGlowMat, pylonMat);
+  root.userData.extraMaterials = existingExtra;
 
   const outerArchGeo = new THREE.TorusGeometry(ringRadius, 0.24, 6, 14, Math.PI);
   const innerArchGeo = new THREE.TorusGeometry(Math.max(1.5, ringRadius - 0.42), 0.1, 5, 14, Math.PI);

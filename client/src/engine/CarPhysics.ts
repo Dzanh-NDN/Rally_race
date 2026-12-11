@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { CarTuningConfig } from '../types/game.types';
 import { DEFAULT_TUNING, normalizeCarTuningConfig } from '../services/storageService';
-import { SpawnTransform, WorldInstance, getCarLightingProfile } from './WorldBuilder';
+import { SurfaceInfo, SpawnTransform, WorldInstance, getCarLightingProfile } from './WorldBuilder';
+import { disposeObject3D } from './disposeObject3D';
 
 const GRAVITY_SLOPE = 14.5;
 const MAX_CLIMB_DEG = 35;
@@ -144,6 +145,7 @@ export interface CarNetworkState {
   rz: number;
   gear: number;
   speed: number;
+  steer: number;
   carConfig: CarTuningConfig;
 }
 
@@ -161,6 +163,7 @@ export interface CarController {
   car: THREE.Group;
   state: CarState;
   setWorld: (nextWorld: WorldInstance) => void;
+  setDynamicLightsEnabled: (enabled: boolean) => void;
   applyTuning: (config?: Partial<CarTuningConfig>) => void;
   getTuning: () => CarTuningConfig;
   resetCar: (uPos?: number) => void;
@@ -1387,24 +1390,33 @@ export function createCar(
   const meshParts = buildCarMesh(tuning, { isLocalCar: options.isLocalCar ?? true });
   const { car, chassis, wheels, steeringWheel, tailLightMat, brakePointLight } = meshParts;
   let isNightEnv = false;
+  let dynamicLightsEnabled = true;
 
   function syncWorldLighting(): void {
     const lighting = getCarLightingProfile(activeWorld);
     isNightEnv = lighting.isNight;
     meshParts.headLightMat.emissiveIntensity = lighting.headlightEmissive;
     meshParts.headlightBeamsGroup.visible = lighting.isNight;
-    if (meshParts.isLocalCar) {
+    if (meshParts.isLocalCar && dynamicLightsEnabled) {
       meshParts.headSpotLight.visible = true;
       meshParts.headSpotLight.intensity = lighting.headSpotIntensity;
       meshParts.headFillLight.visible = true;
       meshParts.headFillLight.intensity = lighting.headFillIntensity;
+      meshParts.fogSpotLight.visible = Boolean(tuning.fogLights);
       meshParts.fogSpotLight.intensity = lighting.fogSpotIntensity;
+      meshParts.brakePointLight.visible = true;
     } else {
       meshParts.headSpotLight.visible = false;
       meshParts.headFillLight.visible = false;
       meshParts.brakePointLight.visible = false;
+      meshParts.brakePointLight.intensity = 0;
       meshParts.fogSpotLight.visible = false;
     }
+  }
+
+  function setDynamicLightsEnabled(enabled: boolean): void {
+    dynamicLightsEnabled = enabled;
+    syncWorldLighting();
   }
 
   syncWorldLighting();
@@ -1414,6 +1426,7 @@ export function createCar(
   function applyTuning(config: Partial<CarTuningConfig> = {}): void {
     tuning = normalizeCarTuningConfig({ ...tuning, ...config });
     applyCarMorph(meshParts, tuning);
+    syncWorldLighting();
   }
 
   // Bụi đất
@@ -1492,7 +1505,34 @@ export function createCar(
   let joltPitch = 0;
   let joltRoll = 0;
   let joltY = 0;
+  let lastSteerAngle = 0;
   const exhaustWorldPos = new THREE.Vector3();
+
+  const centerSurfPool: SurfaceInfo = { y: 0, rough: 0, surface: '', grip: 1.0 };
+  const probeSurfPool: SurfaceInfo = { y: 0, rough: 0, surface: '', grip: 1.0 };
+  const hudResultPool: CarUpdateResult = {
+    speedKmh: 0,
+    surfaceText: '',
+    surfaceWarn: false,
+    gear: 1,
+    gearLabel: '1',
+    rpmInt: 1000,
+    steerNorm: 0,
+    isDrifting: false,
+  };
+  const motionPool: CarMotion = { x: 0, z: 0, yaw: 0, vFwd: 0, speed: 0 };
+  const netStatePool: CarNetworkState = {
+    x: 0,
+    y: 0,
+    z: 0,
+    rx: 0,
+    ry: 0,
+    rz: 0,
+    gear: 1,
+    speed: 0,
+    steer: 0,
+    carConfig: tuning,
+  };
 
   function emitExhaustBackfire(strength = 1.0): void {
     if (backfireCooldown > 0) return;
@@ -1719,7 +1759,7 @@ export function createCar(
       ? THREE.MathUtils.clamp(Number(admin.steerMultiplier) || 1, 1, 2.5)
       : 1;
 
-    const centerSurf = activeWorld.getSurfaceInfo(car.position.x, car.position.z);
+    const centerSurf = activeWorld.getSurfaceInfo(car.position.x, car.position.z, centerSurfPool);
     const { throttle, brakeInput, handbrake } = controls.getInputs();
     const transMode = controls.getTransmissionMode ? controls.getTransmissionMode() : 'manual';
 
@@ -1732,12 +1772,12 @@ export function createCar(
       tailLightMat.color.setHex(0xff1111);
       tailLightMat.emissive.setHex(0xff1111);
       tailLightMat.emissiveIntensity = isNightEnv ? 3.8 : 3.0;
-      brakePointLight.intensity = isNightEnv ? 2.4 : 0.9;
+      brakePointLight.intensity = meshParts.isLocalCar && dynamicLightsEnabled ? (isNightEnv ? 2.4 : 0.9) : 0;
     } else {
       tailLightMat.color.setHex(0xaa0000);
       tailLightMat.emissive.setHex(0xaa0000);
       tailLightMat.emissiveIntensity = isNightEnv ? 0.85 : 0.45;
-      brakePointLight.intensity = isNightEnv ? 0.3 : 0;
+      brakePointLight.intensity = meshParts.isLocalCar && dynamicLightsEnabled ? (isNightEnv ? 0.3 : 0) : 0;
     }
 
     let yaw = car.rotation.y;
@@ -1748,10 +1788,10 @@ export function createCar(
     const vFwd0 = vx * fx + vz * fz;
     const vLat0 = vx * rx + vz * rz;
 
-    const hF0 = activeWorld.getSurfaceInfo(car.position.x + fx * 1.3, car.position.z + fz * 1.3).y;
-    const hR0 = activeWorld.getSurfaceInfo(car.position.x - fx * 1.3, car.position.z - fz * 1.3).y;
-    const hL0 = activeWorld.getSurfaceInfo(car.position.x - rx * 1.0, car.position.z - rz * 1.0).y;
-    const hRight0 = activeWorld.getSurfaceInfo(car.position.x + rx * 1.0, car.position.z + rz * 1.0).y;
+    const hF0 = activeWorld.getSurfaceInfo(car.position.x + fx * 1.3, car.position.z + fz * 1.3, probeSurfPool).y;
+    const hR0 = activeWorld.getSurfaceInfo(car.position.x - fx * 1.3, car.position.z - fz * 1.3, probeSurfPool).y;
+    const hL0 = activeWorld.getSurfaceInfo(car.position.x - rx * 1.0, car.position.z - rz * 1.0, probeSurfPool).y;
+    const hRight0 = activeWorld.getSurfaceInfo(car.position.x + rx * 1.0, car.position.z + rz * 1.0, probeSurfPool).y;
 
     const dF = (hF0 - hR0) / 2.6;
     const dR = (hRight0 - hL0) / 2.0;
@@ -1770,6 +1810,7 @@ export function createCar(
     const steerNorm = controls.getNormalizedSteer();
     const maxSteerAngle = (0.56 * steerMult) / (1 + Math.abs(vFwd0) * 0.036);
     const steerAngle = steerNorm * maxSteerAngle;
+    lastSteerAngle = steerAngle;
     const speedTurnScale = THREE.MathUtils.clamp(Math.hypot(vx, vz) / 3.2, 0, 1);
     const dirSign = vFwd0 >= -0.15 ? 1 : -1;
     const driftTurnBoost = handbrake ? 1.55 : isDrifting ? 1.18 : 1.0;
@@ -1972,10 +2013,10 @@ export function createCar(
     vLat = vx * rx + vz * rz;
     prevVFwd = vFwd;
 
-    const hF = activeWorld.getSurfaceInfo(car.position.x + fx * 1.3, car.position.z + fz * 1.3).y;
-    const hR = activeWorld.getSurfaceInfo(car.position.x - fx * 1.3, car.position.z - fz * 1.3).y;
-    const hLeft = activeWorld.getSurfaceInfo(car.position.x - rx * 1.0, car.position.z - rz * 1.0).y;
-    const hRight = activeWorld.getSurfaceInfo(car.position.x + rx * 1.0, car.position.z + rz * 1.0).y;
+    const hF = activeWorld.getSurfaceInfo(car.position.x + fx * 1.3, car.position.z + fz * 1.3, probeSurfPool).y;
+    const hR = activeWorld.getSurfaceInfo(car.position.x - fx * 1.3, car.position.z - fz * 1.3, probeSurfPool).y;
+    const hLeft = activeWorld.getSurfaceInfo(car.position.x - rx * 1.0, car.position.z - rz * 1.0, probeSurfPool).y;
+    const hRight = activeWorld.getSurfaceInfo(car.position.x + rx * 1.0, car.position.z + rz * 1.0, probeSurfPool).y;
     const targetY = (hF + hR + hLeft + hRight) * 0.25;
     const targetPitch = -Math.atan2(hF - hR, 2.6);
     const targetRoll = Math.atan2(hLeft - hRight, 2.0);
@@ -2044,12 +2085,13 @@ export function createCar(
     joltPitch *= Math.exp(-dt * 12);
     joltRoll *= Math.exp(-dt * 12);
 
-    wheels.forEach((w) => {
+    for (let i = 0; i < wheels.length; i++) {
+      const w = wheels[i];
       if (w.front || !handbrake) {
         w.wheel.rotation.x += (vFwd * dt) / Math.max(0.2, meshParts.wheelRadius);
       }
       if (w.front) w.pivot.rotation.y = -steerAngle * 1.1;
-    });
+    }
 
     steeringWheel.rotation.z = steerNorm * (Math.PI * 1.15);
     updateCarBackfire(meshParts, dt);
@@ -2120,27 +2162,25 @@ export function createCar(
       surfaceText = 'Trượt (Drift)';
     }
 
-    return {
-      speedKmh: Math.abs(Math.round(vFwd * 3.6)),
-      surfaceText,
-      surfaceWarn,
-      gear,
-      gearLabel: gInfo.label,
-      rpmInt: Math.round(rpm),
-      steerNorm,
-      isDrifting: isDriftingFinal,
-    };
+    hudResultPool.speedKmh = Math.abs(Math.round(vFwd * 3.6));
+    hudResultPool.surfaceText = surfaceText;
+    hudResultPool.surfaceWarn = surfaceWarn;
+    hudResultPool.gear = gear;
+    hudResultPool.gearLabel = gInfo.label;
+    hudResultPool.rpmInt = Math.round(rpm);
+    hudResultPool.steerNorm = steerNorm;
+    hudResultPool.isDrifting = isDriftingFinal;
+    return hudResultPool;
   }
 
   function getMotion(): CarMotion {
     const yaw = car.rotation.y;
-    return {
-      x: car.position.x,
-      z: car.position.z,
-      yaw,
-      vFwd: vx * Math.sin(yaw) + vz * Math.cos(yaw),
-      speed: Math.hypot(vx, vz),
-    };
+    motionPool.x = car.position.x;
+    motionPool.z = car.position.z;
+    motionPool.yaw = yaw;
+    motionPool.vFwd = vx * Math.sin(yaw) + vz * Math.cos(yaw);
+    motionPool.speed = Math.hypot(vx, vz);
+    return motionPool;
   }
 
   function boostSpeed(kmh = 80): void {
@@ -2174,27 +2214,14 @@ export function createCar(
     dustMat.dispose();
     skidGeo.dispose();
     skidMat.dispose();
-    car.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        const m = child as THREE.Mesh;
-        m.geometry?.dispose();
-        if (Array.isArray(m.material)) {
-          m.material.forEach((mat) => {
-            (mat as THREE.MeshBasicMaterial).alphaMap?.dispose();
-            mat.dispose();
-          });
-        } else if (m.material) {
-          (m.material as THREE.MeshBasicMaterial).alphaMap?.dispose();
-          m.material.dispose();
-        }
-      }
-    });
+    disposeObject3D(car);
   }
 
   return {
     car,
     state,
     setWorld,
+    setDynamicLightsEnabled,
     applyTuning,
     getTuning: () => ({ ...tuning }),
     resetCar,
@@ -2213,17 +2240,19 @@ export function createCar(
       }
       gear = next;
     },
-    getNetworkState: () => ({
-      x: car.position.x,
-      y: car.position.y,
-      z: car.position.z,
-      rx: car.rotation.x,
-      ry: car.rotation.y,
-      rz: car.rotation.z,
-      gear,
-      speed: Math.hypot(vx, vz),
-      carConfig: { ...tuning },
-    }),
+    getNetworkState: () => {
+      netStatePool.x = car.position.x;
+      netStatePool.y = car.position.y;
+      netStatePool.z = car.position.z;
+      netStatePool.rx = car.rotation.x;
+      netStatePool.ry = car.rotation.y;
+      netStatePool.rz = car.rotation.z;
+      netStatePool.gear = gear;
+      netStatePool.speed = Math.hypot(vx, vz);
+      netStatePool.steer = lastSteerAngle;
+      netStatePool.carConfig = tuning;
+      return netStatePool;
+    },
     getMotion,
     boostSpeed,
     update,

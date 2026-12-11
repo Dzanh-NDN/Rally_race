@@ -116,6 +116,18 @@ export interface CarTuningConfig {
   rearWing?: boolean;
 }
 
+export type GraphicsPreset = 'low' | 'medium' | 'high' | 'custom';
+export type PixelRatioOption = 0.75 | 1 | 'native';
+export type RenderDistanceOption = 250 | 500 | 1000;
+
+export interface GraphicsSettings {
+  preset: GraphicsPreset;
+  pixelRatio: PixelRatioOption;
+  shadows: boolean;
+  dynamicLights: boolean;
+  renderDistance: RenderDistanceOption;
+}
+
 export interface GameSettings {
   controlMode: ControlMode;
   transmissionMode: TransmissionMode;
@@ -123,6 +135,7 @@ export interface GameSettings {
   volume: number;
   muted: boolean;
   keyBindings: KeyBindings;
+  graphics: GraphicsSettings;
 }
 
 export interface PlayerState {
@@ -139,6 +152,7 @@ export interface PlayerState {
   qw: number;
   gear: number;
   speed: number;
+  steer?: number;
   progress?: number;
   finished?: boolean;
   finishTimeMs?: number | null;
@@ -147,6 +161,47 @@ export interface PlayerState {
   driftRings?: number;
   carConfig: Partial<CarTuningConfig>;
 }
+
+/**
+ * Gói tin nén Client -> Server:
+ * [x, y, z, qx, qy, qz, qw, gear, speed, steer, progress, driftScore, driftRings]
+ */
+export type CompactPlayerMoveTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+/**
+ * Gói tin nén Server -> Client:
+ * [id, x, y, z, qx, qy, qz, qw, gear, speed, steer, progress, driftScore, driftRings]
+ */
+export type CompactPlayerMovedTuple = [
+  string,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
 
 export interface RoomInfo {
   roomId: string;

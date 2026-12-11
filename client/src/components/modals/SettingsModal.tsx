@@ -1,15 +1,44 @@
 import React, { useEffect, useState } from 'react';
-import { Keyboard, RotateCcw, Sliders, Volume2, VolumeX } from 'lucide-react';
+import { Keyboard, Monitor, RotateCcw, Sliders, Volume2, VolumeX } from 'lucide-react';
 import {
   ControlMode,
   GameSettings,
+  GraphicsSettings,
   KeyAction,
   KeyBindings,
+  PixelRatioOption,
+  RenderDistanceOption,
   TransmissionMode,
 } from '../../types/game.types';
-import { formatKeyCode } from '../../services/storageService';
+import { formatKeyCode, GRAPHICS_PRESETS } from '../../services/storageService';
 
-type SettingsTab = 'general' | 'keyboard';
+type SettingsTab = 'general' | 'graphics' | 'keyboard';
+
+const GRAPHICS_LEVEL_CARDS: Array<{
+  key: 'low' | 'medium' | 'high';
+  title: string;
+  desc: string;
+}> = [
+  { key: 'low', title: 'Thấp (Low)', desc: '0.75x · Tắt bóng · 250m' },
+  { key: 'medium', title: 'Trung bình', desc: '1.0x · Có bóng · 500m' },
+  { key: 'high', title: 'Cao (High)', desc: 'Native · Đủ hiệu ứng · 1000m' },
+];
+
+const PIXEL_RATIO_OPTIONS: Array<{ value: PixelRatioOption; title: string; sub: string }> = [
+  { value: 0.75, title: '0.75x', sub: 'Máy yếu' },
+  { value: 1, title: '1.0x', sub: 'Chuẩn' },
+  { value: 'native', title: 'Native', sub: 'Sắc nét' },
+];
+
+const RENDER_DISTANCE_OPTIONS: Array<{
+  value: RenderDistanceOption;
+  title: string;
+  sub: string;
+}> = [
+  { value: 250, title: '250m', sub: 'Gần (Nhẹ GPU)' },
+  { value: 500, title: '500m', sub: 'Cân bằng' },
+  { value: 1000, title: '1000m', sub: 'Tầm xa tối đa' },
+];
 
 interface KeybindMeta {
   action: KeyAction;
@@ -47,6 +76,7 @@ export interface SettingsModalProps {
   onToggleMute: () => void;
   onChangeKeyBindings: (bindings: KeyBindings) => void;
   onResetKeyBindings: () => void;
+  onChangeGraphics: (partial: Partial<GraphicsSettings>) => void;
   onClose: () => void;
 }
 
@@ -60,6 +90,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleMute,
   onChangeKeyBindings,
   onResetKeyBindings,
+  onChangeGraphics,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
@@ -179,6 +210,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <Sliders size={14} />
             <span>Điều khiển</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'graphics'}
+            className={`settings-tab ${activeTab === 'graphics' ? 'active' : ''}`}
+            onClick={() => handleTabSwitch('graphics')}
+          >
+            <Monitor size={14} />
+            <span>Đồ họa</span>
           </button>
           <button
             type="button"
@@ -315,6 +356,106 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => onChangeVolume((Number(e.target.value) || 0) / 100)}
                   />
                   <span className="volume-val tabular-nums">{isMuted ? 'Tắt' : `${volPct}%`}</span>
+                </div>
+              </div>
+            </>
+          ) : activeTab === 'graphics' ? (
+            <>
+              <div className="setting-section">
+                <div className="gfx-section-head">
+                  <span className="setting-label" style={{ marginBottom: 0 }}>
+                    Cài đặt Đồ họa nhanh
+                  </span>
+                  {settings.graphics.preset === 'custom' && (
+                    <span className="gfx-custom-tag">Tùy chỉnh</span>
+                  )}
+                </div>
+                <div className="kit-grid cols-3" style={{ marginTop: 8 }}>
+                  {GRAPHICS_LEVEL_CARDS.map((card) => {
+                    const active = settings.graphics.preset === card.key;
+                    return (
+                      <button
+                        key={card.key}
+                        type="button"
+                        className={`kit-card ${active ? 'active' : ''}`}
+                        onClick={() => onChangeGraphics({ ...GRAPHICS_PRESETS[card.key] })}
+                      >
+                        <span className="kit-card-title">{card.title}</span>
+                        <span className="kit-card-desc">{card.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="setting-section">
+                <div className="setting-label">Độ phân giải hiển thị (Pixel Ratio)</div>
+                <div className="kit-grid cols-3">
+                  {PIXEL_RATIO_OPTIONS.map((opt) => {
+                    const active = settings.graphics.pixelRatio === opt.value;
+                    return (
+                      <button
+                        key={String(opt.value)}
+                        type="button"
+                        className={`kit-card ${active ? 'active' : ''}`}
+                        onClick={() => onChangeGraphics({ pixelRatio: opt.value })}
+                      >
+                        <span className="kit-card-title">{opt.title}</span>
+                        <span className="kit-card-desc">{opt.sub}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="setting-section">
+                <div className="setting-label">Hiệu ứng &amp; Chiếu sáng GPU</div>
+                <label className="toggle-row">
+                  <div>
+                    <div className="toggle-title">Đổ bóng (Shadows)</div>
+                    <div className="toggle-desc">Tắt để giảm tải GPU trên máy yếu</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.graphics.shadows}
+                    onChange={(e) => onChangeGraphics({ shadows: e.target.checked })}
+                  />
+                  <span className="toggle-switch" />
+                </label>
+
+                <label className="toggle-row" style={{ marginBottom: 0 }}>
+                  <div>
+                    <div className="toggle-title">Ánh sáng động (Dynamic Lights)</div>
+                    <div className="toggle-desc">
+                      Tắt SpotLight/PointLight đèn pha (giữ vật liệu phát sáng)
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.graphics.dynamicLights}
+                    onChange={(e) => onChangeGraphics({ dynamicLights: e.target.checked })}
+                  />
+                  <span className="toggle-switch" />
+                </label>
+              </div>
+
+              <div className="setting-section" style={{ marginBottom: 6 }}>
+                <div className="setting-label">Tầm nhìn (Render Distance &amp; Fog)</div>
+                <div className="kit-grid cols-3">
+                  {RENDER_DISTANCE_OPTIONS.map((opt) => {
+                    const active = settings.graphics.renderDistance === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`kit-card ${active ? 'active' : ''}`}
+                        onClick={() => onChangeGraphics({ renderDistance: opt.value })}
+                      >
+                        <span className="kit-card-title">{opt.title}</span>
+                        <span className="kit-card-desc">{opt.sub}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </>

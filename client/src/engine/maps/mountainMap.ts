@@ -6,6 +6,7 @@ import {
   Obstacle,
   ROAD_EDGE,
   ROAD_HALF,
+  RoadInfo,
   SAMPLES,
   SpawnTransform,
   SurfaceInfo,
@@ -111,30 +112,43 @@ export function buildMountainWorld(scene: THREE.Scene): WorldInstance {
     );
   }
 
+  const tmpRoad: RoadInfo = { dist: 0, roadY: 0, u: 0, lat: 0, idx: 0 };
+  const defaultSurf: SurfaceInfo = { y: 0, rough: 0, surface: '', grip: 1.0 };
+
   function getTerrainHeight(x: number, z: number): number {
-    const { dist, roadY } = getClosestRoadInfo(x, z);
+    const { dist, roadY } = getClosestRoadInfo(x, z, tmpRoad);
     const wRoad = smoothstep(ROAD_EDGE + 0.2, ROAD_EDGE + 20, dist);
     const wFar = smoothstep(ROAD_EDGE + 23, ROAD_EDGE + 53, dist);
     const baseY = THREE.MathUtils.lerp(roadY, 12, wFar);
     return THREE.MathUtils.lerp(roadY - 0.25, baseY + mountainNoise(x, z), wRoad);
   }
 
-  function getSurfaceInfo(x: number, z: number): SurfaceInfo {
-    const info = getClosestRoadInfo(x, z);
+  function getSurfaceInfo(x: number, z: number, out?: SurfaceInfo): SurfaceInfo {
+    const info = getClosestRoadInfo(x, z, tmpRoad);
+    const res = out ?? defaultSurf;
+    res.drag = undefined;
     const absLat = Math.abs(info.lat);
     if (absLat <= ROAD_HALF + 0.15) {
       const bump = getBumpOffset(info.u, THREE.MathUtils.clamp(info.lat, -ROAD_HALF, ROAD_HALF));
-      return {
-        y: info.roadY + 0.04 + bump,
-        rough: getRoughness(info.u),
-        surface: getRoughness(info.u) > 0.1 ? 'Gồ ghề' : 'Đất phẳng',
-        grip: 1.0,
-      };
+      const rough = getRoughness(info.u);
+      res.y = info.roadY + 0.04 + bump;
+      res.rough = rough;
+      res.surface = rough > 0.1 ? 'Gồ ghề' : 'Đất phẳng';
+      res.grip = 1.0;
+      return res;
     }
     if (absLat <= ROAD_EDGE) {
-      return { y: info.roadY - 0.04, rough: 0.45, surface: 'Rãnh lề đường', grip: 0.85 };
+      res.y = info.roadY - 0.04;
+      res.rough = 0.45;
+      res.surface = 'Rãnh lề đường';
+      res.grip = 0.85;
+      return res;
     }
-    return { y: getTerrainHeight(x, z), rough: 0.75, surface: 'Ngoài đường', grip: 0.72 };
+    res.y = getTerrainHeight(x, z);
+    res.rough = 0.75;
+    res.surface = 'Ngoài đường';
+    res.grip = 0.72;
+    return res;
   }
 
   function getFreeRoamSpawn(): SpawnTransform {

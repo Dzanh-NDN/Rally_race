@@ -41,6 +41,7 @@ interface ServerPlayerData {
   qw: number;
   gear: number;
   speed: number;
+  steer: number;
   progress: number;
   finished: boolean;
   finishTimeMs: number | null;
@@ -141,6 +142,18 @@ function clampNum(val: unknown, min: number, max: number, fallback: number): num
   const num = Number(val);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, num));
+}
+
+function round2(val: unknown, fallback = 0): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.round(num * 100) / 100;
+}
+
+function round4(val: unknown, fallback = 0): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.round(num * 10000) / 10000;
 }
 
 function sanitizeHexColor(raw: unknown, fallback: string): string {
@@ -661,6 +674,7 @@ async function startServer(): Promise<void> {
         qw: 1,
         gear: 1,
         speed: 0,
+        steer: 0,
         progress: 0,
         finished: false,
         finishTimeMs: null,
@@ -764,6 +778,7 @@ async function startServer(): Promise<void> {
         player.qw = 1;
         player.gear = 1;
         player.speed = 0;
+        player.steer = 0;
         player.progress = 0;
         player.finished = false;
         player.finishTimeMs = null;
@@ -788,22 +803,55 @@ async function startServer(): Promise<void> {
       leaveCurrentRoom(socket, io);
     });
 
-    socket.on('player_move', (data: Record<string, unknown> | undefined) => {
+    socket.on('player_move', (raw: unknown) => {
       const roomId = socket.data.roomId as string | undefined;
-      if (!roomId || !data) return;
+      if (!roomId || !raw) return;
       const room = rooms.get(roomId);
       const player = room?.players.get(socket.id);
       if (!room || !player) return;
 
-      player.x = Number(data.x) || 0;
-      player.y = Number(data.y) || 0;
-      player.z = Number(data.z) || 0;
-      player.qx = Number(data.qx) || 0;
-      player.qy = Number(data.qy) || 0;
-      player.qz = Number(data.qz) || 0;
-      player.qw = data.qw !== undefined ? Number(data.qw) : 1;
-      player.gear = typeof data.gear === 'number' ? data.gear : player.gear;
-      player.speed = Number(data.speed) || 0;
+      let rawProgress: unknown;
+      let rawDriftScore: unknown;
+      let rawDriftRings: unknown;
+
+      if (Array.isArray(raw)) {
+        if (raw.length < 9) return;
+        player.x = round2(raw[0]);
+        player.y = round2(raw[1]);
+        player.z = round2(raw[2]);
+        player.qx = round2(raw[3]);
+        player.qy = round2(raw[4]);
+        player.qz = round2(raw[5]);
+        player.qw = round2(raw[6], 1);
+        if (typeof raw[7] === 'number' && Number.isFinite(raw[7])) {
+          player.gear = Math.round(raw[7]);
+        }
+        player.speed = round2(raw[8]);
+        player.steer = clampNum(round2(raw[9]), -0.8, 0.8, 0);
+        rawProgress = raw[10];
+        rawDriftScore = raw[11];
+        rawDriftRings = raw[12];
+      } else if (typeof raw === 'object') {
+        const data = raw as Record<string, unknown>;
+        player.x = round2(data.x);
+        player.y = round2(data.y);
+        player.z = round2(data.z);
+        player.qx = round2(data.qx);
+        player.qy = round2(data.qy);
+        player.qz = round2(data.qz);
+        player.qw = data.qw !== undefined ? round2(data.qw, 1) : 1;
+        if (typeof data.gear === 'number' && Number.isFinite(data.gear)) {
+          player.gear = Math.round(data.gear);
+        }
+        player.speed = round2(data.speed);
+        player.steer =
+          data.steer !== undefined ? clampNum(round2(data.steer), -0.8, 0.8, 0) : player.steer;
+        rawProgress = data.progress;
+        rawDriftScore = data.driftScore;
+        rawDriftRings = data.driftRings;
+      } else {
+        return;
+      }
 
       if (room.mode === 'RACE') {
         // Cán đích CHỈ được xác nhận qua sự kiện 'finish_race' (xem bên dưới).
@@ -811,11 +859,11 @@ async function startServer(): Promise<void> {
         if (!player.finished && room.status === 'RACING' && !room.raceEnded) {
           const raceStartAtMs = room.raceStartAtMs;
           const raceStarted = raceStartAtMs !== null && Date.now() >= raceStartAtMs;
-          if (typeof data.progress === 'number') {
+          if (typeof rawProgress === 'number' && Number.isFinite(rawProgress)) {
             if (!raceStarted) {
               player.progress = 0;
             } else {
-              const reported = Math.min(1, Math.max(0, data.progress));
+              const reported = Math.min(1, Math.max(0, round4(rawProgress)));
               player.progress = Math.min(reported, MAX_UNFINISHED_PROGRESS);
               const passed = CHECKPOINT_PROGRESS_THRESHOLDS.filter(
                 (t) => player.progress >= t
@@ -823,36 +871,34 @@ async function startServer(): Promise<void> {
               player.checkpointsPassed = Math.max(player.checkpointsPassed, passed);
             }
           }
-          if (raceStarted && data.driftScore !== undefined) {
-            const nextDriftScore = sanitizeDriftScore(data.driftScore);
+          if (raceStarted && rawDriftScore !== undefined) {
+            const nextDriftScore = sanitizeDriftScore(rawDriftScore);
             if (nextDriftScore >= player.driftScore) {
               player.driftScore = nextDriftScore;
-              player.driftRings = sanitizeDriftRings(data.driftRings, nextDriftScore);
+              player.driftRings = sanitizeDriftRings(rawDriftRings, nextDriftScore);
             }
           }
         }
-      } else if (typeof data.progress === 'number') {
-        player.progress = data.progress;
+      } else if (typeof rawProgress === 'number' && Number.isFinite(rawProgress)) {
+        player.progress = round4(rawProgress);
       }
 
-      socket.to(roomId).emit('player_moved', {
-        id: socket.id,
-        x: player.x,
-        y: player.y,
-        z: player.z,
-        qx: player.qx,
-        qy: player.qy,
-        qz: player.qz,
-        qw: player.qw,
-        gear: player.gear,
-        speed: player.speed,
-        progress: player.progress,
-        finished: player.finished,
-        finishTimeMs: player.finishTimeMs,
-        driftScore: player.driftScore,
-        driftRings: player.driftRings,
-      });
-
+      socket.to(roomId).emit('player_moved', [
+        socket.id,
+        player.x,
+        player.y,
+        player.z,
+        player.qx,
+        player.qy,
+        player.qz,
+        player.qw,
+        player.gear,
+        player.speed,
+        player.steer,
+        player.progress,
+        player.driftScore,
+        player.driftRings,
+      ]);
     });
 
     // Người chơi tự báo đã cán vạch đích. Danh tính LUÔN lấy từ socket.id của người gửi.

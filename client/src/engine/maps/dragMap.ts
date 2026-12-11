@@ -73,19 +73,22 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
     });
   }
 
-  function getClosestRoadInfo(x: number, z: number): RoadInfo {
+  const defaultRoad: RoadInfo = { dist: 0, roadY: 0, u: 0, lat: 0, idx: 0 };
+  const defaultSurf: SurfaceInfo = { y: 0.04, rough: 0.01, surface: '', grip: 1.6 };
+
+  function getClosestRoadInfo(x: number, z: number, out?: RoadInfo): RoadInfo {
     const clampedZ = THREE.MathUtils.clamp(z, Z_MIN, Z_MAX);
     const u = (clampedZ - Z_MIN) / TOTAL_LEN;
     const dz = z - clampedZ;
     const dist = Math.hypot(x, dz);
     const idx = Math.min(SAMPLES - 1, Math.floor(u * SAMPLES));
-    return {
-      dist,
-      roadY: 0,
-      u,
-      lat: -x,
-      idx,
-    };
+    const res = out ?? defaultRoad;
+    res.dist = dist;
+    res.roadY = 0;
+    res.u = u;
+    res.lat = -x;
+    res.idx = idx;
+    return res;
   }
 
   function getTerrainHeight(x: number, z: number): number {
@@ -99,39 +102,37 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
     return Math.max(0, mesa * wX);
   }
 
-  function getSurfaceInfo(x: number, z: number): SurfaceInfo {
+  function getSurfaceInfo(x: number, z: number, out?: SurfaceInfo): SurfaceInfo {
+    const res = out ?? defaultSurf;
+    res.drag = undefined;
     if (Math.abs(x) <= DRAG_HALF && z >= Z_MIN && z <= Z_MAX) {
       if (z >= DECEL_GRAVEL_Z) {
-        return {
-          y: 0.02,
-          rough: 0.62,
-          surface: 'Bẫy cát giảm tốc',
-          grip: 0.85,
-          drag: 5.5,
-        };
+        res.y = 0.02;
+        res.rough = 0.62;
+        res.surface = 'Bẫy cát giảm tốc';
+        res.grip = 0.85;
+        res.drag = 5.5;
+        return res;
       }
       if (z >= FINISH_Z) {
-        return {
-          y: 0.04,
-          rough: 0.16,
-          surface: 'Đoạn giảm tốc',
-          grip: 1.05,
-          drag: 1.6,
-        };
+        res.y = 0.04;
+        res.rough = 0.16;
+        res.surface = 'Đoạn giảm tốc';
+        res.grip = 1.05;
+        res.drag = 1.6;
+        return res;
       }
-      return {
-        y: 0.04,
-        rough: 0.01,
-        surface: 'Đường đua Drag bám cao',
-        grip: 1.6,
-      };
+      res.y = 0.04;
+      res.rough = 0.01;
+      res.surface = 'Đường đua Drag bám cao';
+      res.grip = 1.6;
+      return res;
     }
-    return {
-      y: getTerrainHeight(x, z),
-      rough: 0.65,
-      surface: 'Ngoài đường',
-      grip: 0.75,
-    };
+    res.y = getTerrainHeight(x, z);
+    res.rough = 0.65;
+    res.surface = 'Ngoài đường';
+    res.grip = 0.75;
+    return res;
   }
 
   function getFreeRoamSpawn(): SpawnTransform {
@@ -281,14 +282,19 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
     const whiteMat = new THREE.MeshLambertMaterial({ color: 0xf4f5f7, flatShading: true });
     const yellowMat = new THREE.MeshLambertMaterial({ color: 0xffb703, flatShading: true });
 
+    const dummy = new THREE.Object3D();
     const edgeLen = DECEL_GRAVEL_Z - Z_MIN;
-    const edgeGeo = new THREE.BoxGeometry(0.28, 0.02, edgeLen);
-    [-DRAG_HALF + 0.3, DRAG_HALF - 0.3].forEach((ex) => {
-      const edge = new THREE.Mesh(edgeGeo, whiteMat);
-      edge.position.set(ex, 0.052, Z_MIN + edgeLen / 2);
-      edge.receiveShadow = true;
-      root.add(edge);
+    const edgeInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.28, 0.02, edgeLen), whiteMat, 2);
+    [-DRAG_HALF + 0.3, DRAG_HALF - 0.3].forEach((ex, eIdx) => {
+      dummy.position.set(ex, 0.052, Z_MIN + edgeLen / 2);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      edgeInst.setMatrixAt(eIdx, dummy.matrix);
     });
+    edgeInst.instanceMatrix.needsUpdate = true;
+    edgeInst.receiveShadow = true;
+    root.add(edgeInst);
 
     const dashGeo = new THREE.BoxGeometry(0.18, 0.02, 7.5);
     const dashZList: number[] = [];
@@ -297,7 +303,6 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
     }
     const laneDividers = [-6, -2, 2, 6];
     const dashInst = new THREE.InstancedMesh(dashGeo, whiteMat, dashZList.length * laneDividers.length);
-    const dummy = new THREE.Object3D();
     let idx = 0;
     for (const lx of laneDividers) {
       for (const lz of dashZList) {
@@ -313,26 +318,32 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
     dashInst.frustumCulled = false;
     root.add(dashInst);
 
+    const yellowBoxes: Array<{ pos: [number, number, number]; scale: [number, number, number] }> = [];
     for (let s = 0; s < 5; s++) {
       const lx = LANE_X[s];
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.02, 0.25), yellowMat);
-      pad.position.set(lx, 0.055, START_Z - 2.1);
-      root.add(pad);
-
-      const leftL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 4.6), yellowMat);
-      leftL.position.set(lx - 1.25, 0.055, START_Z - 4.4);
-      const rightL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 4.6), yellowMat);
-      rightL.position.set(lx + 1.25, 0.055, START_Z - 4.4);
-      root.add(leftL, rightL);
+      yellowBoxes.push({ pos: [lx, 0.055, START_Z - 2.1], scale: [2.6, 0.02, 0.25] });
+      yellowBoxes.push({ pos: [lx - 1.25, 0.055, START_Z - 4.4], scale: [0.16, 0.02, 4.6] });
+      yellowBoxes.push({ pos: [lx + 1.25, 0.055, START_Z - 4.4], scale: [0.16, 0.02, 4.6] });
     }
-
-    const decelBarGeo = new THREE.BoxGeometry(DRAG_HALF * 1.7, 0.025, 1.4);
     for (let dz = FINISH_Z + 25; dz <= DECEL_GRAVEL_Z - 15; dz += 25) {
-      const bar = new THREE.Mesh(decelBarGeo, yellowMat);
-      bar.position.set(0, 0.054, dz);
-      bar.receiveShadow = true;
-      root.add(bar);
+      yellowBoxes.push({ pos: [0, 0.054, dz], scale: [DRAG_HALF * 1.7, 0.025, 1.4] });
     }
+    const yellowInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      yellowMat,
+      yellowBoxes.length
+    );
+    yellowBoxes.forEach((b, i) => {
+      dummy.position.set(b.pos[0], b.pos[1], b.pos[2]);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(b.scale[0], b.scale[1], b.scale[2]);
+      dummy.updateMatrix();
+      yellowInst.setMatrixAt(i, dummy.matrix);
+    });
+    yellowInst.instanceMatrix.needsUpdate = true;
+    yellowInst.receiveShadow = true;
+    yellowInst.frustumCulled = false;
+    root.add(yellowInst);
   }
 
   // Vạch xuất phát & Cổng xuất phát (z = 0)
@@ -359,44 +370,72 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
 
   // Cột mốc báo khoảng cách mỗi 500m
   {
+    const dummy = new THREE.Object3D();
     const postMat = new THREE.MeshLambertMaterial({ color: 0x37474f, flatShading: true });
     const barMat = new THREE.MeshLambertMaterial({ color: 0xffb703, flatShading: true });
+    const distances = [500, 1000, 1500, 2000, 2500];
 
-    for (const distM of [500, 1000, 1500, 2000, 2500]) {
-      const roadMarker = new THREE.Mesh(new THREE.BoxGeometry(DRAG_HALF * 2, 0.025, 0.6), barMat);
-      roadMarker.position.set(0, 0.052, distM);
-      roadMarker.receiveShadow = true;
-      root.add(roadMarker);
+    const roadMarkerInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(DRAG_HALF * 2, 0.025, 0.6),
+      barMat,
+      distances.length
+    );
+    const postInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.45, 5.2, 0.45),
+      postMat,
+      distances.length * 2
+    );
+    const boardInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(4.2, 1.8, 0.28),
+      postMat,
+      distances.length * 2
+    );
+    const faceGeo = new THREE.PlaneGeometry(3.9, 1.55);
+
+    let pIdx = 0;
+    distances.forEach((distM, mIdx) => {
+      dummy.position.set(0, 0.052, distM);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      roadMarkerInst.setMatrixAt(mIdx, dummy.matrix);
 
       const signTex = createSignTexture(`${distM}m`, `${3000 - distM}m TO FINISH`, '#1c212b', '#ffb703', '#f4f5f7');
       textures.push(signTex);
       const signFaceMat = new THREE.MeshLambertMaterial({ map: signTex, flatShading: true });
 
       [-1, 1].forEach((side) => {
-        const pylon = new THREE.Group();
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.45, 5.2, 0.45), postMat);
-        post.position.set(0, 2.6, 0);
-        post.castShadow = true;
-        pylon.add(post);
+        const px = side * (BARRIER_X + 1.4);
+        dummy.position.set(px, 2.6, distM);
+        dummy.updateMatrix();
+        postInst.setMatrixAt(pIdx, dummy.matrix);
 
-        const board = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.8, 0.28), postMat);
-        board.position.set(-side * 1.4, 4.4, 0);
-        board.castShadow = true;
-        pylon.add(board);
+        dummy.position.set(px - side * 1.4, 4.4, distM);
+        dummy.updateMatrix();
+        boardInst.setMatrixAt(pIdx, dummy.matrix);
+        pIdx++;
 
-        const faceFront = new THREE.Mesh(new THREE.PlaneGeometry(3.9, 1.55), signFaceMat);
-        faceFront.position.set(-side * 1.4, 4.4, -0.16);
+        const faceFront = new THREE.Mesh(faceGeo, signFaceMat);
+        faceFront.position.set(px - side * 1.4, 4.4, distM - 0.16);
         faceFront.rotation.y = Math.PI;
-        pylon.add(faceFront);
+        root.add(faceFront);
 
-        const faceBack = new THREE.Mesh(new THREE.PlaneGeometry(3.9, 1.55), signFaceMat);
-        faceBack.position.set(-side * 1.4, 4.4, 0.16);
-        pylon.add(faceBack);
-
-        pylon.position.set(side * (BARRIER_X + 1.4), 0, distM);
-        root.add(pylon);
+        const faceBack = new THREE.Mesh(faceGeo, signFaceMat);
+        faceBack.position.set(px - side * 1.4, 4.4, distM + 0.16);
+        root.add(faceBack);
       });
-    }
+    });
+
+    roadMarkerInst.instanceMatrix.needsUpdate = true;
+    roadMarkerInst.receiveShadow = true;
+    roadMarkerInst.frustumCulled = false;
+    postInst.instanceMatrix.needsUpdate = true;
+    postInst.castShadow = true;
+    postInst.frustumCulled = false;
+    boardInst.instanceMatrix.needsUpdate = true;
+    boardInst.castShadow = true;
+    boardInst.frustumCulled = false;
+    root.add(roadMarkerInst, postInst, boardInst);
   }
 
   // Hàng rào bảo vệ hai bên toàn tuyến & chướng ngại vật va chạm
@@ -439,18 +478,31 @@ export function buildDragWorld(scene: THREE.Scene): WorldInstance {
       obstacles.push({ x: BARRIER_X, z, r: 0.95, type: 'barrier' });
     }
 
-    const endWallMat = new THREE.MeshLambertMaterial({ color: 0xd62828, flatShading: true });
-    const endWallStripeMat = new THREE.MeshLambertMaterial({ color: 0xf4f5f7, flatShading: true });
+    const endBlocksX: number[] = [];
     for (let wx = -DRAG_HALF + 1; wx <= DRAG_HALF - 1; wx += 2.0) {
-      const block = new THREE.Mesh(
-        new THREE.BoxGeometry(1.9, 1.35, 1.4),
-        Math.round(wx) % 4 === 0 ? endWallMat : endWallStripeMat
-      );
-      block.position.set(wx, 0.675, END_BARRIER_Z);
-      block.castShadow = true;
-      root.add(block);
+      endBlocksX.push(wx);
       obstacles.push({ x: wx, z: END_BARRIER_Z, r: 1.0, type: 'barrier' });
     }
+    const endWallMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+    const endWallInst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1.9, 1.35, 1.4),
+      endWallMat,
+      endBlocksX.length
+    );
+    const redColor = new THREE.Color(0xd62828);
+    const whiteColor = new THREE.Color(0xf4f5f7);
+    endBlocksX.forEach((wx, i) => {
+      dummy.position.set(wx, 0.675, END_BARRIER_Z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      endWallInst.setMatrixAt(i, dummy.matrix);
+      endWallInst.setColorAt(i, Math.round(wx) % 4 === 0 ? redColor : whiteColor);
+    });
+    endWallInst.instanceMatrix.needsUpdate = true;
+    if (endWallInst.instanceColor) endWallInst.instanceColor.needsUpdate = true;
+    endWallInst.castShadow = true;
+    root.add(endWallInst);
   }
 
   // Cột đèn cao áp hai bên đường đua thẳng (mỗi 140m)

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DriftNotice } from '../types/game.types';
 import { SoundSynth } from './SoundSynth';
 import { CurveSample, DriftRing, ROAD_HALF, WorldInstance } from './WorldBuilder';
+import { disposeObject3D } from './disposeObject3D';
 
 export const DRIFT_RING_BONUS_POINTS = 500;
 
@@ -196,17 +197,13 @@ function buildFallbackRingsForWorld(
 
   const dispose = () => {
     scene.remove(container);
-    outerArchGeo.dispose();
-    innerArchGeo.dispose();
-    glowBandGeo.dispose();
-    pylonGeo.dispose();
-    beaconGeo.dispose();
-    crownGeo.dispose();
-    amberRingMat.dispose();
-    amberGlowMat.dispose();
-    greenRingMat.dispose();
-    greenGlowMat.dispose();
-    pylonMat.dispose();
+    disposeObject3D(container, [
+      amberRingMat,
+      amberGlowMat,
+      greenRingMat,
+      greenGlowMat,
+      pylonMat,
+    ]);
   };
 
   return { group: container, rings, dispose };

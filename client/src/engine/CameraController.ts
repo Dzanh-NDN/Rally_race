@@ -47,7 +47,8 @@ export class CameraController {
   private preSpectateCamMode: CameraMode = 0;
   private spectateCamOverride = false;
   private finishedAtPerfMs: number | null = null;
-  private finishViewCenter: THREE.Vector3 | null = null;
+  private readonly finishViewCenterVec = new THREE.Vector3();
+  private hasFinishViewCenter = false;
 
   private readonly camTarget = new THREE.Vector3();
   private readonly tmpPos = new THREE.Vector3();
@@ -88,11 +89,16 @@ export class CameraController {
   }
 
   public getFinishViewCenter(): THREE.Vector3 | null {
-    return this.finishViewCenter;
+    return this.hasFinishViewCenter ? this.finishViewCenterVec : null;
   }
 
   public setFinishViewCenter(center: THREE.Vector3 | null): void {
-    this.finishViewCenter = center ? center.clone() : null;
+    if (center) {
+      this.finishViewCenterVec.copy(center);
+      this.hasFinishViewCenter = true;
+    } else {
+      this.hasFinishViewCenter = false;
+    }
   }
 
   public setFinishedAt(perfMs: number | null): void {
@@ -226,7 +232,7 @@ export class CameraController {
       this.lastSpectateCamTargetId = null;
     }
     this.spectateTargetId = null;
-    this.finishViewCenter = null;
+    this.hasFinishViewCenter = false;
     this.finishedAtPerfMs = null;
     if (restoreMode) {
       this.restoreCameraAfterSpectate();

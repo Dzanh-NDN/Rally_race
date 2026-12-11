@@ -28,6 +28,8 @@ import {
   triggerCarBackfire,
   updateCarBackfire,
 } from '../../engine/CarPhysics';
+import { disposeObject3D } from '../../engine/disposeObject3D';
+import { loadGraphicsSettings } from '../../services/storageService';
 
 type GarageTab = 'appearance' | 'shape' | 'performance';
 type CameraPresetKey =
@@ -222,6 +224,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
     if (!mountEl) return undefined;
 
     const isSoftwareGl = detectSoftwareWebGL();
+    const graphics = loadGraphicsSettings(isSoftwareGl);
     const width = Math.max(320, mountEl.clientWidth || 540);
     const height = Math.max(280, mountEl.clientHeight || 480);
 
@@ -237,11 +240,15 @@ export const GarageModal: React.FC<GarageModalProps> = ({
       powerPreference: 'high-performance',
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    const dpr =
+      graphics.pixelRatio === 'native'
+        ? Math.min(window.devicePixelRatio || 1, 2)
+        : graphics.pixelRatio;
+    renderer.setPixelRatio(dpr);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.enabled = graphics.shadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
@@ -261,7 +268,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
 
     const keyLight = new THREE.DirectionalLight(0xfff1dc, 1.55);
     keyLight.position.set(5.5, 8.2, 6.2);
-    keyLight.castShadow = !isSoftwareGl;
+    keyLight.castShadow = graphics.shadows;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.bias = -0.0005;
     Object.assign(keyLight.shadow.camera, {
@@ -381,12 +388,24 @@ export const GarageModal: React.FC<GarageModalProps> = ({
     };
 
     let disposed = false;
+    let isPageHidden = typeof document !== 'undefined' ? document.hidden : false;
     let rafId = 0;
     let softwareTimerId = 0;
     let lastTime = performance.now();
 
+    const stopLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (softwareTimerId) {
+        window.clearTimeout(softwareTimerId);
+        softwareTimerId = 0;
+      }
+    };
+
     const renderFrame = () => {
-      if (disposed) return;
+      if (disposed || isPageHidden) return;
       renderer.render(scene, camera);
     };
     triggerRenderRef.current = renderFrame;
@@ -400,7 +419,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
       }
       gl.flush();
       const poll = () => {
-        if (disposed) {
+        if (disposed || isPageHidden) {
           gl.deleteSync(sync);
           return;
         }
@@ -416,7 +435,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
     };
 
     const tick = () => {
-      if (disposed) return;
+      if (disposed || isPageHidden) return;
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
@@ -492,51 +511,49 @@ export const GarageModal: React.FC<GarageModalProps> = ({
 
     const handleContextLost = (e: Event) => {
       e.preventDefault();
-      if (rafId) {
-        window.cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-      if (softwareTimerId) {
-        window.clearTimeout(softwareTimerId);
-        softwareTimerId = 0;
-      }
+      stopLoop();
     };
     const handleContextRestored = () => {
+      if (disposed || isPageHidden) return;
       lastTime = performance.now();
       tick();
     };
+    const handleVisibilityChange = () => {
+      if (disposed || typeof document === 'undefined') return;
+      isPageHidden = document.hidden;
+      if (isPageHidden) {
+        stopLoop();
+      } else {
+        stopLoop();
+        lastTime = performance.now();
+        tick();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
-    tick();
+    if (!isPageHidden) {
+      tick();
+    }
 
     return () => {
       disposed = true;
       triggerRenderRef.current = null;
       focusCameraPresetRef.current = null;
       meshPartsRef.current = null;
-      if (rafId) window.cancelAnimationFrame(rafId);
-      if (softwareTimerId) window.clearTimeout(softwareTimerId);
+      stopLoop();
       resizeObserver?.disconnect();
       window.removeEventListener('resize', handleResize);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       controls.removeEventListener('change', onControlsChange);
       controls.dispose();
-      scene.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.isMesh) {
-          mesh.geometry?.dispose();
-          if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m.dispose());
-          } else {
-            mesh.material?.dispose();
-          }
-        }
-      });
+      disposeObject3D(scene);
       envTarget.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === mountEl) {

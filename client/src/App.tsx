@@ -6,6 +6,7 @@ import {
   ControlMode,
   DriftNotice,
   GameSettings,
+  GraphicsSettings,
   KeyBindings,
   LeaderboardEntry,
   MapId,
@@ -22,8 +23,10 @@ import {
   DEFAULT_TUNING,
   loadAllGameSettings,
   loadGarageConfig,
+  normalizeGraphicsSettings,
   resetKeyBindings,
   saveGarageConfig,
+  saveGraphicsSettings,
   saveKeyBindings,
 } from './services/storageService';
 import {
@@ -252,6 +255,19 @@ export function App() {
     } else {
       const defaults = resetKeyBindings();
       setSettings((prev) => ({ ...prev, keyBindings: defaults }));
+    }
+  };
+
+  const handleChangeGraphics = (partial: Partial<GraphicsSettings>) => {
+    if (engineRef.current) {
+      const next = engineRef.current.setGraphicsSettings(partial);
+      setSettings((prev) => ({ ...prev, graphics: next }));
+    } else {
+      setSettings((prev) => {
+        const nextGfx = normalizeGraphicsSettings({ ...prev.graphics, ...partial }, false);
+        saveGraphicsSettings(nextGfx);
+        return { ...prev, graphics: nextGfx };
+      });
     }
   };
 
@@ -486,6 +502,7 @@ export function App() {
         onToggleMute={() => engineRef.current?.toggleMute()}
         onChangeKeyBindings={handleChangeKeyBindings}
         onResetKeyBindings={handleResetKeyBindings}
+        onChangeGraphics={handleChangeGraphics}
         onClose={handleCloseSettings}
       />
 

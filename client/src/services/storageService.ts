@@ -3,9 +3,13 @@ import {
   ExhaustType,
   FrontBumperType,
   GameSettings,
+  GraphicsPreset,
+  GraphicsSettings,
   HoodStyleType,
   KeyAction,
   KeyBindings,
+  PixelRatioOption,
+  RenderDistanceOption,
   RimStyleType,
 } from '../types/game.types';
 
@@ -14,6 +18,31 @@ const STORAGE_GARAGE_KEY = 'rally_garage_config_v2';
 const STORAGE_AUDIO_KEY = 'rally_audio_settings';
 const STORAGE_CONTROL_KEY = 'rally_control_settings_v1';
 const STORAGE_KEYBINDINGS_KEY = 'rally_key_bindings_v1';
+const STORAGE_GRAPHICS_KEY = 'rally_graphics_settings_v1';
+
+export const GRAPHICS_PRESETS: Record<'low' | 'medium' | 'high', GraphicsSettings> = {
+  low: {
+    preset: 'low',
+    pixelRatio: 0.75,
+    shadows: false,
+    dynamicLights: false,
+    renderDistance: 250,
+  },
+  medium: {
+    preset: 'medium',
+    pixelRatio: 1,
+    shadows: true,
+    dynamicLights: true,
+    renderDistance: 500,
+  },
+  high: {
+    preset: 'high',
+    pixelRatio: 'native',
+    shadows: true,
+    dynamicLights: true,
+    renderDistance: 1000,
+  },
+};
 
 const VALID_EXHAUST_TYPES: ExhaustType[] = ['stock', 'dual_titanium', 'jdm_blast', 'side_exit'];
 const VALID_FRONT_BUMPERS: FrontBumperType[] = ['stock', 'splitter_canards', 'rally_guard'];
@@ -61,6 +90,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   volume: 0.7,
   muted: false,
   keyBindings: { ...DEFAULT_KEY_BINDINGS },
+  graphics: { ...GRAPHICS_PRESETS.high },
 };
 
 const KEY_ACTIONS: KeyAction[] = [
@@ -440,10 +470,97 @@ export function resetKeyBindings(): KeyBindings {
   return defaults;
 }
 
-export function loadAllGameSettings(): GameSettings {
+function normalizePixelRatioOption(
+  raw: unknown,
+  fallback: PixelRatioOption
+): PixelRatioOption {
+  if (raw === 'native') return 'native';
+  const num = Number(raw);
+  if (num === 0.75) return 0.75;
+  if (num === 1) return 1;
+  return fallback;
+}
+
+function normalizeRenderDistanceOption(
+  raw: unknown,
+  fallback: RenderDistanceOption
+): RenderDistanceOption {
+  const num = Number(raw);
+  if (num === 250) return 250;
+  if (num === 500) return 500;
+  if (num === 1000) return 1000;
+  return fallback;
+}
+
+function detectMatchingGraphicsPreset(cfg: Omit<GraphicsSettings, 'preset'>): GraphicsPreset {
+  for (const key of ['low', 'medium', 'high'] as const) {
+    const p = GRAPHICS_PRESETS[key];
+    if (
+      p.pixelRatio === cfg.pixelRatio &&
+      p.shadows === cfg.shadows &&
+      p.dynamicLights === cfg.dynamicLights &&
+      p.renderDistance === cfg.renderDistance
+    ) {
+      return key;
+    }
+  }
+  return 'custom';
+}
+
+export function normalizeGraphicsSettings(
+  raw?: Partial<GraphicsSettings> | null,
+  isSoftwareGl = false
+): GraphicsSettings {
+  const fallback = isSoftwareGl ? GRAPHICS_PRESETS.low : GRAPHICS_PRESETS.high;
+  if (!raw || typeof raw !== 'object') {
+    return { ...fallback };
+  }
+  const pixelRatio = normalizePixelRatioOption(raw.pixelRatio, fallback.pixelRatio);
+  const shadows = typeof raw.shadows === 'boolean' ? raw.shadows : fallback.shadows;
+  const dynamicLights =
+    typeof raw.dynamicLights === 'boolean' ? raw.dynamicLights : fallback.dynamicLights;
+  const renderDistance = normalizeRenderDistanceOption(raw.renderDistance, fallback.renderDistance);
+  return {
+    preset: detectMatchingGraphicsPreset({
+      pixelRatio,
+      shadows,
+      dynamicLights,
+      renderDistance,
+    }),
+    pixelRatio,
+    shadows,
+    dynamicLights,
+    renderDistance,
+  };
+}
+
+export function loadGraphicsSettings(isSoftwareGl = false): GraphicsSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_GRAPHICS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<GraphicsSettings>;
+      return normalizeGraphicsSettings(parsed, isSoftwareGl);
+    }
+  } catch {
+    // Ignore invalid JSON
+  }
+  return { ...(isSoftwareGl ? GRAPHICS_PRESETS.low : GRAPHICS_PRESETS.high) };
+}
+
+export function saveGraphicsSettings(graphics: GraphicsSettings): void {
+  try {
+    const normalized = normalizeGraphicsSettings(graphics, false);
+    localStorage.setItem(STORAGE_GRAPHICS_KEY, JSON.stringify(normalized));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadAllGameSettings(isSoftwareGl = false): GameSettings {
   return {
     ...loadControlSettings(),
     ...loadAudioSettings(),
     keyBindings: loadKeyBindings(),
+    graphics: loadGraphicsSettings(isSoftwareGl),
   };
 }
