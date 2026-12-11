@@ -32,6 +32,23 @@ export class SoundSynth {
   private screechFilter: BiquadFilterNode | null = null;
   private screechSource: AudioBufferSourceNode | null = null;
   private sfxGain: GainNode | null = null;
+  private hornOscA: OscillatorNode | null = null;
+  private hornOscB: OscillatorNode | null = null;
+  private hornFilter: BiquadFilterNode | null = null;
+  private hornPeakFilter: BiquadFilterNode | null = null;
+  private hornGain: GainNode | null = null;
+  private localHornActive = false;
+  private remoteHorns = new Map<
+    string,
+    {
+      oscA: OscillatorNode;
+      oscB: OscillatorNode;
+      filter: BiquadFilterNode;
+      gain: GainNode;
+      timeoutId: number;
+      stopping: boolean;
+    }
+  >();
   private initialized = false;
 
   private applyMasterVolume(): void {
@@ -123,6 +140,45 @@ export class SoundSynth {
     this.screechFilter.connect(this.screechGain);
     this.screechGain.connect(this.masterGain);
     this.screechSource.start();
+
+    // Dual-tone car horn (~400Hz & ~500Hz sawtooth/triangle blend qua bộ lọc âm sắc)
+    this.hornFilter = this.ctx.createBiquadFilter();
+    this.hornFilter.type = 'lowpass';
+    this.hornFilter.frequency.value = 1850;
+    this.hornFilter.Q.value = 1.6;
+
+    this.hornPeakFilter = this.ctx.createBiquadFilter();
+    this.hornPeakFilter.type = 'peaking';
+    this.hornPeakFilter.frequency.value = 920;
+    this.hornPeakFilter.Q.value = 1.8;
+    this.hornPeakFilter.gain.value = 4.5;
+
+    this.hornGain = this.ctx.createGain();
+    this.hornGain.gain.value = 0;
+
+    this.hornOscA = this.ctx.createOscillator();
+    this.hornOscA.type = 'sawtooth';
+    this.hornOscA.frequency.value = 400;
+
+    this.hornOscB = this.ctx.createOscillator();
+    this.hornOscB.type = 'sawtooth';
+    this.hornOscB.frequency.value = 500;
+
+    const hornMixA = this.ctx.createGain();
+    hornMixA.gain.value = 0.55;
+    const hornMixB = this.ctx.createGain();
+    hornMixB.gain.value = 0.45;
+
+    this.hornOscA.connect(hornMixA);
+    this.hornOscB.connect(hornMixB);
+    hornMixA.connect(this.hornPeakFilter);
+    hornMixB.connect(this.hornPeakFilter);
+    this.hornPeakFilter.connect(this.hornFilter);
+    this.hornFilter.connect(this.hornGain);
+    this.hornGain.connect(this.masterGain);
+
+    this.hornOscA.start();
+    this.hornOscB.start();
 
     this.initialized = true;
   }
@@ -220,11 +276,172 @@ export class SoundSynth {
     this.screechGain.gain.setTargetAtTime(targetGain, now, 0.055);
   }
 
+  public setLocalHorn(active: boolean): void {
+    const next = Boolean(active);
+    if (next) {
+      this.unlock();
+    }
+    if (this.localHornActive === next) return;
+    this.localHornActive = next;
+    if (!this.initialized || !this.ctx || !this.hornGain || !this.hornOscA || !this.hornOscB) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    this.hornGain.gain.cancelScheduledValues(now);
+    this.hornGain.gain.setValueAtTime(this.hornGain.gain.value, now);
+    if (next) {
+      this.hornOscA.frequency.setValueAtTime(398, now);
+      this.hornOscB.frequency.setValueAtTime(498, now);
+      this.hornGain.gain.linearRampToValueAtTime(0.24, now + 0.018);
+    } else {
+      this.hornGain.gain.setTargetAtTime(0, now, 0.025);
+    }
+  }
+
+  private getRemoteHornBaseFreqs(playerId: string): [number, number] {
+    let hash = 0;
+    for (let i = 0; i < playerId.length; i++) {
+      hash = (hash * 31 + playerId.charCodeAt(i)) | 0;
+    }
+    const offset = ((Math.abs(hash) % 9) - 4) * 3.5;
+    return [402 + offset, 502 + offset * 1.25];
+  }
+
+  public setRemoteHorn(playerId: string, active: boolean, distanceMeters = 12): void {
+    if (!playerId) return;
+    if (!active) {
+      this.clearRemoteHorn(playerId);
+      return;
+    }
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running' || !this.masterGain) {
+      return;
+    }
+
+    const existing = this.remoteHorns.get(playerId);
+    const atten = 1 / (1 + Math.max(0, distanceMeters) * 0.032);
+    const targetGain = clamp(0.22 * atten, 0.025, 0.22);
+
+    if (existing && !existing.stopping) {
+      window.clearTimeout(existing.timeoutId);
+      existing.gain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.03);
+      existing.timeoutId = window.setTimeout(() => this.clearRemoteHorn(playerId), 5500);
+      return;
+    }
+
+    if (existing) {
+      this.disposeRemoteHornEntry(playerId, true);
+    }
+
+    const [freqA, freqB] = this.getRemoteHornBaseFreqs(playerId);
+    const now = this.ctx.currentTime;
+    const oscA = this.ctx.createOscillator();
+    const oscB = this.ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscB.type = 'sawtooth';
+    oscA.frequency.setValueAtTime(freqA, now);
+    oscB.frequency.setValueAtTime(freqB, now);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = clamp(1900 - distanceMeters * 14, 700, 1900);
+    filter.Q.value = 1.5;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(targetGain, now + 0.022);
+
+    oscA.connect(filter);
+    oscB.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    oscA.start(now);
+    oscB.start(now);
+
+    const timeoutId = window.setTimeout(() => this.clearRemoteHorn(playerId), 5500);
+    this.remoteHorns.set(playerId, {
+      oscA,
+      oscB,
+      filter,
+      gain,
+      timeoutId,
+      stopping: false,
+    });
+  }
+
+  public updateRemoteHornDistance(playerId: string, distanceMeters: number): void {
+    const entry = this.remoteHorns.get(playerId);
+    if (!entry || entry.stopping || !this.ctx) return;
+    const atten = 1 / (1 + Math.max(0, distanceMeters) * 0.032);
+    const targetGain = clamp(0.22 * atten, 0.02, 0.22);
+    entry.gain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.05);
+    entry.filter.frequency.setTargetAtTime(
+      clamp(1900 - distanceMeters * 14, 700, 1900),
+      this.ctx.currentTime,
+      0.06
+    );
+  }
+
+  private disposeRemoteHornEntry(playerId: string, immediate = false): void {
+    const entry = this.remoteHorns.get(playerId);
+    if (!entry) return;
+    window.clearTimeout(entry.timeoutId);
+    this.remoteHorns.delete(playerId);
+    if (!this.ctx || immediate) {
+      try {
+        entry.oscA.stop();
+        entry.oscB.stop();
+      } catch {
+        // Ignore already stopped
+      }
+      entry.oscA.disconnect();
+      entry.oscB.disconnect();
+      entry.filter.disconnect();
+      entry.gain.disconnect();
+      return;
+    }
+    entry.stopping = true;
+    const now = this.ctx.currentTime;
+    entry.gain.gain.cancelScheduledValues(now);
+    entry.gain.gain.setValueAtTime(entry.gain.gain.value, now);
+    entry.gain.gain.setTargetAtTime(0, now, 0.025);
+    window.setTimeout(() => {
+      try {
+        entry.oscA.stop();
+        entry.oscB.stop();
+      } catch {
+        // Ignore already stopped
+      }
+      entry.oscA.disconnect();
+      entry.oscB.disconnect();
+      entry.filter.disconnect();
+      entry.gain.disconnect();
+    }, 110);
+  }
+
+  public clearRemoteHorn(playerId: string): void {
+    this.disposeRemoteHornEntry(playerId, false);
+  }
+
+  public clearAllRemoteHorns(): void {
+    for (const id of Array.from(this.remoteHorns.keys())) {
+      this.disposeRemoteHornEntry(id, true);
+    }
+  }
+
+  public getActiveRemoteHornIds(): string[] {
+    return Array.from(this.remoteHorns.keys());
+  }
+
   public stopDrivingSounds(): void {
+    this.setLocalHorn(false);
+    this.clearAllRemoteHorns();
     if (!this.initialized || !this.ctx || !this.engineGain || !this.screechGain) return;
     const now = this.ctx.currentTime;
     this.engineGain.gain.setTargetAtTime(0, now, 0.05);
     this.screechGain.gain.setTargetAtTime(0, now, 0.05);
+    if (this.hornGain) {
+      this.hornGain.gain.setTargetAtTime(0, now, 0.03);
+    }
   }
 
   private playTone({

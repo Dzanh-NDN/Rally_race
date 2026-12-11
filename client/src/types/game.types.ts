@@ -82,7 +82,9 @@ export type KeyAction =
   | 'shiftDown'
   | 'handbrake'
   | 'camera'
-  | 'resetCar';
+  | 'resetCar'
+  | 'toggleHeadlights'
+  | 'horn';
 
 export type KeyBindings = Record<KeyAction, string>;
 
@@ -95,12 +97,17 @@ export interface CarTuningConfig {
   primaryColor: string;
   secondaryColor: string;
   hoodLength: number;
+  noseSlope: number;
   rearLength: number;
+  roofSlope: number;
   bodyWidth: number;
+  fenderFlare: number;
   rideHeight: number;
   wheelSize: number;
+  wheelOffset: number;
   wheelCamber: number;
   spoilerSize: number;
+  wingAngle: number;
   exhaustType: ExhaustType;
   frontBumper: FrontBumperType;
   hoodStyle: HoodStyleType;
@@ -159,6 +166,7 @@ export interface PlayerState {
   finishOrder?: number | null;
   driftScore?: number;
   driftRings?: number;
+  headlightsOn?: boolean;
   carConfig: Partial<CarTuningConfig>;
 }
 
@@ -237,6 +245,8 @@ export interface TelemetryData {
   isDrifting: boolean;
   driftScore: number;
   driftRings: number;
+  headlightsOn: boolean;
+  hornActive: boolean;
 }
 
 export interface DriftNotice {

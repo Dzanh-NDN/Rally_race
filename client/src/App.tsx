@@ -59,6 +59,8 @@ const INITIAL_TELEMETRY: TelemetryData = {
   isDrifting: false,
   driftScore: 0,
   driftRings: 0,
+  headlightsOn: true,
+  hornActive: false,
 };
 
 const INITIAL_ADMIN: AdminState = {

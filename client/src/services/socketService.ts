@@ -15,10 +15,15 @@ import {
   RoomMode,
   RoomStatus,
 } from '../types/game.types';
-import { applyCarMorph, buildCarMesh, CarMeshParts } from '../engine/CarPhysics';
+import {
+  applyCarMorph,
+  applyHeadlightState,
+  buildCarMesh,
+  CarMeshParts,
+} from '../engine/CarPhysics';
 import { disposeObject3D } from '../engine/disposeObject3D';
 import { createNameplate, NameplateSprite } from '../engine/Nameplate3D';
-import { WorldInstance } from '../engine/WorldBuilder';
+import { getCarLightingProfile, WorldInstance } from '../engine/WorldBuilder';
 
 const ENV_SERVER_URL: string =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_MULTIPLAYER_SERVER_URL ||
@@ -49,6 +54,7 @@ export interface RemotePlayerEntry {
   id: string;
   name: string;
   carConfig: Partial<CarTuningConfig>;
+  headlightsOn: boolean;
   mesh: THREE.Group;
   meshParts: CarMeshParts;
   nameplate: NameplateSprite;
@@ -109,11 +115,15 @@ export interface SocketCallbacks {
   onRoomCountChange?: (data: { roomId: string; mode: RoomMode; playerCount: number }) => void;
   onAdminAuthChange?: (unlocked: boolean, errorMsg?: string) => void;
   onPlayersStateChange?: (players: Record<string, PlayerState>) => void;
+  onRemoteHorn?: (playerId: string, active: boolean) => void;
 }
 
 function applyRemoteCarConfig(
   meshParts: CarMeshParts,
-  carConfig: Partial<CarTuningConfig> & { wing?: boolean; fog?: boolean; height?: number } = {}
+  carConfig: Partial<CarTuningConfig> & { wing?: boolean; fog?: boolean; height?: number } = {},
+  headlightsOn = true,
+  isNight = false,
+  dynamicLightsEnabled = false
 ): void {
   if (!meshParts) return;
 
@@ -129,10 +139,13 @@ function applyRemoteCarConfig(
     fogLights: carConfig.fogLights ?? carConfig.fog,
   };
   applyCarMorph(meshParts, merged);
-  meshParts.headSpotLight.visible = false;
-  meshParts.headFillLight.visible = false;
-  meshParts.brakePointLight.visible = false;
-  meshParts.fogSpotLight.visible = false;
+  applyHeadlightState(
+    meshParts,
+    headlightsOn,
+    isNight,
+    dynamicLightsEnabled,
+    Boolean(merged.fogLights)
+  );
 }
 
 function round2(n: number): number {
@@ -164,6 +177,7 @@ export class SocketService {
   private readonly moveTuple: CompactPlayerMoveTuple = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0];
   private readonly lastSentTuple: CompactPlayerMoveTuple = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0];
   private hasSentMove = false;
+  private dynamicLightsEnabled = true;
   private remotePlayers = new Map<string, RemotePlayerEntry>();
   private tempEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -213,6 +227,30 @@ export class SocketService {
 
   public setWorld(world: WorldInstance): void {
     this.world = world;
+    const isNight = getCarLightingProfile(this.world).isNight;
+    for (const entry of this.remotePlayers.values()) {
+      applyHeadlightState(
+        entry.meshParts,
+        entry.headlightsOn,
+        isNight,
+        this.dynamicLightsEnabled,
+        Boolean(entry.carConfig?.fogLights)
+      );
+    }
+  }
+
+  public setDynamicLightsEnabled(enabled: boolean): void {
+    this.dynamicLightsEnabled = Boolean(enabled);
+    const isNight = getCarLightingProfile(this.world).isNight;
+    for (const entry of this.remotePlayers.values()) {
+      applyHeadlightState(
+        entry.meshParts,
+        entry.headlightsOn,
+        isNight,
+        this.dynamicLightsEnabled,
+        Boolean(entry.carConfig?.fogLights)
+      );
+    }
   }
 
   private emitRoomUpdated(): void {
@@ -241,6 +279,7 @@ export class SocketService {
   }
 
   private removeRemotePlayer(id: string): void {
+    this.callbacks.onRemoteHorn?.(id, false);
     const entry = this.remotePlayers.get(id);
     if (!entry) return;
     entry.nameplate?.userData?.dispose?.();
@@ -296,8 +335,16 @@ export class SocketService {
       this.removeRemotePlayer(player.id);
     }
 
+    const headlightsOn = player.headlightsOn !== false;
+    const isNight = getCarLightingProfile(this.world).isNight;
     const meshParts = buildCarMesh(player.carConfig || '#d62828');
-    applyRemoteCarConfig(meshParts, player.carConfig || {});
+    applyRemoteCarConfig(
+      meshParts,
+      player.carConfig || {},
+      headlightsOn,
+      isNight,
+      this.dynamicLightsEnabled
+    );
 
     const nameplate = createNameplate(player.name || 'Racer');
     meshParts.car.add(nameplate);
@@ -310,6 +357,7 @@ export class SocketService {
       id: player.id,
       name: player.name || 'Racer',
       carConfig: player.carConfig || {},
+      headlightsOn,
       mesh: meshParts.car,
       meshParts,
       nameplate,
@@ -548,9 +596,41 @@ export class SocketService {
       const entry = this.remotePlayers.get(id);
       if (entry) {
         entry.carConfig = { ...entry.carConfig, ...carConfig };
-        applyRemoteCarConfig(entry.meshParts, entry.carConfig);
+        applyRemoteCarConfig(
+          entry.meshParts,
+          entry.carConfig,
+          entry.headlightsOn,
+          getCarLightingProfile(this.world).isNight,
+          this.dynamicLightsEnabled
+        );
       }
       this.emitRoomUpdated();
+    });
+
+    s.on('player_headlights', (payload: { id?: string; headlightsOn?: boolean }) => {
+      const id = payload?.id;
+      if (!id || id === this.myPlayerId) return;
+      const on = Boolean(payload?.headlightsOn);
+      if (this.roomPlayersData[id]) {
+        this.roomPlayersData[id].headlightsOn = on;
+      }
+      const entry = this.remotePlayers.get(id);
+      if (entry) {
+        entry.headlightsOn = on;
+        applyHeadlightState(
+          entry.meshParts,
+          on,
+          getCarLightingProfile(this.world).isNight,
+          this.dynamicLightsEnabled,
+          Boolean(entry.carConfig?.fogLights)
+        );
+      }
+    });
+
+    s.on('player_horn', (payload: { id?: string; active?: boolean }) => {
+      const id = payload?.id;
+      if (!id || id === this.myPlayerId) return;
+      this.callbacks.onRemoteHorn?.(id, Boolean(payload?.active));
     });
 
     s.on('player_left', (payload) => {
@@ -779,6 +859,7 @@ export class SocketService {
     mode = 'FREE_ROAM',
     mapId,
     carConfig,
+    headlightsOn = true,
   }: {
     action?: 'join' | 'create';
     name: string;
@@ -786,12 +867,21 @@ export class SocketService {
     mode?: RoomMode;
     mapId?: MapId;
     carConfig: CarTuningConfig;
+    headlightsOn?: boolean;
   }): void {
     const s = this.ensureSocket();
     this.isJoining = true;
     const emitJoin = () => {
       this.pendingJoinHandler = null;
-      s.emit('join_room', { action, name, roomId, mode, mapId, carConfig });
+      s.emit('join_room', {
+        action,
+        name,
+        roomId,
+        mode,
+        mapId,
+        carConfig,
+        headlightsOn: headlightsOn !== false,
+      });
     };
     if (this.pendingJoinHandler) {
       s.off('connect', this.pendingJoinHandler);
@@ -912,6 +1002,20 @@ export class SocketService {
       this.roomPlayersData[this.myPlayerId].carConfig = { ...carConfig };
     }
     this.socket.emit('update_car', carConfig);
+  }
+
+  public sendHeadlights(headlightsOn: boolean): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
+    const on = Boolean(headlightsOn);
+    if (this.myPlayerId && this.roomPlayersData[this.myPlayerId]) {
+      this.roomPlayersData[this.myPlayerId].headlightsOn = on;
+    }
+    this.socket.emit('toggle_headlights', { headlightsOn: on });
+  }
+
+  public sendHorn(active: boolean): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
+    this.socket.emit('car_horn', { active: Boolean(active) });
   }
 
   public update(dt: number): void {

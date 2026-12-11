@@ -68,6 +68,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const handbrakeKey = formatKeyCode(keyBindings.handbrake);
   const cameraKey = formatKeyCode(keyBindings.camera);
   const resetCarKey = formatKeyCode(keyBindings.resetCar);
+  const headlightsKey = formatKeyCode(keyBindings.toggleHeadlights);
+  const hornKey = formatKeyCode(keyBindings.horn);
   const hasKeyCConflict = Object.values(keyBindings).includes('KeyC');
 
   return (
@@ -168,8 +170,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </>
               )}{' '}
               · <b>{handbrakeKey}</b>: Drift · <b>{cameraKey}</b>: Góc nhìn (
-              <span>{telemetry.camName}</span>) · <b>Tab</b>: Garage · <b>{resetCarKey}</b>: Cứu
-              hộ
+              <span>{telemetry.camName}</span>) · <b>{headlightsKey}</b>: Đèn pha (
+              <span>{telemetry.headlightsOn ? 'Bật' : 'Tắt'}</span>) · <b>{hornKey}</b>: Còi ·{' '}
+              <b>Tab</b>: Garage · <b>{resetCarKey}</b>: Cứu hộ
             </div>
           </div>
 

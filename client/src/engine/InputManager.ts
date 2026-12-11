@@ -40,6 +40,9 @@ export interface InputManagerOptions {
   onCameraModeChange?: (mode: CameraMode, name: string) => void;
   onPointerLockChange?: (locked: boolean) => void;
   onToggleLeaderboard?: () => void;
+  canUseAccessoryControls?: () => boolean;
+  onToggleHeadlights?: () => void;
+  onHornChange?: (active: boolean) => void;
 }
 
 export class InputManager implements CarInputProvider {
@@ -58,6 +61,7 @@ export class InputManager implements CarInputProvider {
   private mouseLeft = false;
   private mouseRight = false;
   private ignoreNextUnlock = false;
+  private hornActive = false;
 
   private camMode: CameraMode = 0;
   private camBlend = 1;
@@ -197,6 +201,10 @@ export class InputManager implements CarInputProvider {
     for (const k in this.keys) this.keys[k] = false;
     this.mouseLeft = false;
     this.mouseRight = false;
+    if (this.hornActive) {
+      this.hornActive = false;
+      this.options.onHornChange?.(false);
+    }
   }
 
   public resetSteer(): void {
@@ -462,21 +470,30 @@ export class InputManager implements CarInputProvider {
     }
 
     if (
-      this.options.isControlLocked() ||
       this.options.isGarageOpen() ||
       this.options.isSettingsOpen()
     ) {
-      if (
-        this.options.isSpectating?.() &&
-        !this.options.isGarageOpen() &&
-        !this.options.isSettingsOpen() &&
-        !e.repeat
-      ) {
+      return;
+    }
+
+    if (this.options.isControlLocked()) {
+      if (this.options.isSpectating?.() && !e.repeat) {
         if (e.code === this.keyBindings.camera) {
           e.preventDefault();
           this.cycleCameraMode();
         } else if (e.code === 'KeyL' && !this.isKeyBound('KeyL')) {
           this.options.onToggleLeaderboard?.();
+        }
+      } else if (!e.repeat && this.options.canUseAccessoryControls?.()) {
+        if (e.code === this.keyBindings.toggleHeadlights) {
+          e.preventDefault();
+          this.options.onToggleHeadlights?.();
+        } else if (e.code === this.keyBindings.horn) {
+          e.preventDefault();
+          if (!this.hornActive) {
+            this.hornActive = true;
+            this.options.onHornChange?.(true);
+          }
         }
       }
       return;
@@ -505,6 +522,7 @@ export class InputManager implements CarInputProvider {
         'KeyV',
         'KeyC',
         'KeyL',
+        'KeyH',
       ].includes(e.code);
 
     if (isDrivingKey && !e.metaKey) {
@@ -534,6 +552,13 @@ export class InputManager implements CarInputProvider {
       this.cycleCameraMode();
     } else if (e.code === this.keyBindings.resetCar) {
       this.options.onResetCar();
+    } else if (e.code === this.keyBindings.toggleHeadlights) {
+      this.options.onToggleHeadlights?.();
+    } else if (e.code === this.keyBindings.horn) {
+      if (!this.hornActive) {
+        this.hornActive = true;
+        this.options.onHornChange?.(true);
+      }
     } else if (
       e.code === this.keyBindings.shiftUp ||
       (!bound && (e.code === 'ShiftRight' || e.code === 'KeyE'))
@@ -553,6 +578,14 @@ export class InputManager implements CarInputProvider {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys[e.code] = false;
+    if (e.code === this.keyBindings.horn && this.hornActive) {
+      this.hornActive = false;
+      this.options.onHornChange?.(false);
+    }
+  };
+
+  private onWindowBlur = (): void => {
+    this.clearInputs();
   };
 
   private bindEvents(): void {
@@ -565,9 +598,11 @@ export class InputManager implements CarInputProvider {
     window.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
   }
 
   public dispose(): void {
+    this.clearInputs();
     this.releasePointerLock();
     this.canvas.removeEventListener('click', this.onCanvasClick);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
@@ -578,5 +613,6 @@ export class InputManager implements CarInputProvider {
     window.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
   }
 }

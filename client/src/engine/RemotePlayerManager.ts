@@ -6,11 +6,11 @@ import {
   RoomMode,
   SpectateTarget,
 } from '../types/game.types';
-import { applyCarMorph, buildCarMesh, CarMeshParts } from './CarPhysics';
+import { applyCarMorph, applyHeadlightState, buildCarMesh, CarMeshParts } from './CarPhysics';
 import { disposeObject3D } from './disposeObject3D';
 import { createNameplate, NameplateSprite } from './Nameplate3D';
 import { SocketService } from '../services/socketService';
-import { WorldInstance } from './WorldBuilder';
+import { getCarLightingProfile, WorldInstance } from './WorldBuilder';
 
 export interface StandaloneRemoteCar {
   id: string;
@@ -41,7 +41,9 @@ export interface LocalLeaderboardSnapshot {
 
 function applyCarAppearance(
   meshParts: CarMeshParts,
-  carConfig: Partial<CarTuningConfig> & { wing?: boolean; fog?: boolean; height?: number } = {}
+  carConfig: Partial<CarTuningConfig> & { wing?: boolean; fog?: boolean; height?: number } = {},
+  headlightsOn = true,
+  isNight = false
 ): void {
   const merged: Partial<CarTuningConfig> = {
     ...carConfig,
@@ -55,10 +57,7 @@ function applyCarAppearance(
     fogLights: carConfig.fogLights ?? carConfig.fog,
   };
   applyCarMorph(meshParts, merged);
-  meshParts.headSpotLight.visible = false;
-  meshParts.headFillLight.visible = false;
-  meshParts.brakePointLight.visible = false;
-  meshParts.fogSpotLight.visible = false;
+  applyHeadlightState(meshParts, headlightsOn, isNight, false, Boolean(merged.fogLights));
 }
 
 export class RemotePlayerManager {
@@ -80,6 +79,16 @@ export class RemotePlayerManager {
   public setWorld(world: WorldInstance): void {
     this.world = world;
     this.socketService?.setWorld(world);
+    const isNight = getCarLightingProfile(world).isNight;
+    for (const entry of this.standaloneCars.values()) {
+      applyHeadlightState(
+        entry.meshParts,
+        true,
+        isNight,
+        false,
+        Boolean(entry.carConfig?.fogLights)
+      );
+    }
   }
 
   public spawnPlayer(player: PlayerState, myId: string | null): void {
@@ -87,8 +96,13 @@ export class RemotePlayerManager {
     if (this.socketService?.getRemotePlayerMesh(player.id)) return;
 
     this.removePlayer(player.id);
-    const meshParts = buildCarMesh(player.carConfig?.color || '#d62828');
-    applyCarAppearance(meshParts, player.carConfig || {});
+    const meshParts = buildCarMesh(player.carConfig || '#d62828');
+    applyCarAppearance(
+      meshParts,
+      player.carConfig || {},
+      player.headlightsOn !== false,
+      getCarLightingProfile(this.world).isNight
+    );
 
     const nameplate = createNameplate(player.name || 'Racer');
     meshParts.car.add(nameplate);

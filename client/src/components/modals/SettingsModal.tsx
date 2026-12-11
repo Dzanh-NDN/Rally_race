@@ -55,6 +55,8 @@ const KEYBIND_LIST: KeybindMeta[] = [
   { action: 'handbrake', label: 'Drift / Phanh tay' },
   { action: 'camera', label: 'Đổi góc nhìn Camera' },
   { action: 'resetCar', label: 'Cứu hộ xe' },
+  { action: 'toggleHeadlights', label: 'Bật/Tắt Đèn (Toggle Headlights)' },
+  { action: 'horn', label: 'Còi Xe (Horn)' },
 ];
 
 const RESERVED_KEYS = new Set([

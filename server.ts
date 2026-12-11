@@ -48,6 +48,7 @@ interface ServerPlayerData {
   checkpointsPassed: number;
   driftScore: number;
   driftRings: number;
+  headlightsOn: boolean;
   carConfig: Record<string, unknown>;
 }
 
@@ -212,12 +213,17 @@ function sanitizeCarConfig(
     primaryColor,
     secondaryColor,
     hoodLength: clamp01(src.hoodLength ?? prev.hoodLength, 0.5),
+    noseSlope: clamp01(src.noseSlope ?? prev.noseSlope, 0.45),
     rearLength: clamp01(src.rearLength ?? prev.rearLength, 0.5),
+    roofSlope: clamp01(src.roofSlope ?? prev.roofSlope, 0.45),
     bodyWidth: clamp01(src.bodyWidth ?? prev.bodyWidth, 0.5),
+    fenderFlare: clamp01(src.fenderFlare ?? prev.fenderFlare, 0.35),
     rideHeight,
     wheelSize: clamp01(src.wheelSize ?? prev.wheelSize, 0.5),
+    wheelOffset: clamp01(src.wheelOffset ?? prev.wheelOffset, 0.5),
     wheelCamber: clamp01(src.wheelCamber ?? prev.wheelCamber, 0.5),
     spoilerSize,
+    wingAngle: clamp01(src.wingAngle ?? prev.wingAngle, 0.35),
     exhaustType: sanitizeEnumField(
       src.exhaustType ?? prev.exhaustType,
       VALID_EXHAUST_TYPES,
@@ -681,6 +687,7 @@ async function startServer(): Promise<void> {
         checkpointsPassed: 0,
         driftScore: 0,
         driftRings: 0,
+        headlightsOn: typeof payload.headlightsOn === 'boolean' ? payload.headlightsOn : true,
         carConfig: sanitizeCarConfig(payload.carConfig),
       };
 
@@ -978,6 +985,33 @@ async function startServer(): Promise<void> {
       socket.to(roomId).emit('player_car_updated', {
         id: socket.id,
         carConfig: player.carConfig,
+      });
+    });
+
+    socket.on('toggle_headlights', (payload: Record<string, unknown> | undefined) => {
+      const roomId = socket.data.roomId as string | undefined;
+      if (!roomId || !payload || typeof payload !== 'object') return;
+      const room = rooms.get(roomId);
+      const player = room?.players.get(socket.id);
+      if (!player) return;
+
+      player.headlightsOn = Boolean(payload.headlightsOn);
+      socket.to(roomId).emit('player_headlights', {
+        id: socket.id,
+        headlightsOn: player.headlightsOn,
+      });
+    });
+
+    socket.on('car_horn', (payload: Record<string, unknown> | undefined) => {
+      const roomId = socket.data.roomId as string | undefined;
+      if (!roomId || !payload || typeof payload !== 'object') return;
+      const room = rooms.get(roomId);
+      const player = room?.players.get(socket.id);
+      if (!player) return;
+
+      socket.to(roomId).emit('player_horn', {
+        id: socket.id,
+        active: Boolean(payload.active),
       });
     });
 

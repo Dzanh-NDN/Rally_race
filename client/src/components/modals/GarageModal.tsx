@@ -23,6 +23,7 @@ import {
 } from '../../types/game.types';
 import {
   applyCarMorph,
+  applyHeadlightState,
   buildCarMesh,
   CarMeshParts,
   triggerCarBackfire,
@@ -104,13 +105,18 @@ const RIM_STYLE_OPTIONS: Array<{ value: RimStyleType; title: string; desc: strin
 
 interface ShapeSliderSpec {
   key:
+    | 'noseSlope'
     | 'hoodLength'
+    | 'roofSlope'
     | 'rearLength'
+    | 'fenderFlare'
     | 'bodyWidth'
     | 'rideHeight'
+    | 'wheelOffset'
     | 'wheelSize'
     | 'wheelCamber'
-    | 'spoilerSize';
+    | 'spoilerSize'
+    | 'wingAngle';
   label: string;
   minLabel: string;
   maxLabel: string;
@@ -120,6 +126,14 @@ interface ShapeSliderSpec {
 
 const SHAPE_SLIDERS: ShapeSliderSpec[] = [
   {
+    key: 'noseSlope',
+    label: 'Độ vát & Độ cong mũi xe (Front Nose Slope)',
+    minLabel: 'Mũi Rally cao (0)',
+    maxLabel: 'Siêu xe vuốt thấp (1)',
+    cameraPreset: 'hood',
+    formatValue: (v) => v.toFixed(2),
+  },
+  {
     key: 'hoodLength',
     label: 'Độ dài mũi / nắp capo',
     minLabel: 'Ngắn gọn (0)',
@@ -128,27 +142,51 @@ const SHAPE_SLIDERS: ShapeSliderSpec[] = [
     formatValue: (v) => v.toFixed(2),
   },
   {
+    key: 'roofSlope',
+    label: 'Độ dốc mui xe (Fastback Angle)',
+    minLabel: 'Hatchback / Sedan (0)',
+    maxLabel: 'Coupe vuốt đuôi (1)',
+    cameraPreset: 'rear_exhaust',
+    formatValue: (v) => v.toFixed(2),
+  },
+  {
     key: 'rearLength',
     label: 'Độ dài đuôi xe',
-    minLabel: 'Đuôi cụt Hatchback (0)',
+    minLabel: 'Đuôi ngắn gọn (0)',
     maxLabel: 'Đuôi dài Coupe (1)',
     cameraPreset: 'rear_exhaust',
+    formatValue: (v) => v.toFixed(2),
+  },
+  {
+    key: 'fenderFlare',
+    label: 'Độ loe hốc bánh xe (Widebody Flare)',
+    minLabel: 'Vòm ôm gọn (0)',
+    maxLabel: 'Hốc bánh loe rộng (1)',
+    cameraPreset: 'wheels',
     formatValue: (v) => v.toFixed(2),
   },
   {
     key: 'bodyWidth',
     label: 'Độ bè ngang thân xe',
     minLabel: 'Thân gọn (0)',
-    maxLabel: 'Widebody (1)',
+    maxLabel: 'Thân rộng (1)',
     cameraPreset: 'overview',
     formatValue: (v) => v.toFixed(2),
   },
   {
     key: 'rideHeight',
-    label: 'Chiều cao gầm xe',
+    label: 'Độ hạ gầm xe (Ride Height)',
     minLabel: 'Hạ sát đất (0)',
     maxLabel: 'Địa hình cao (1)',
     cameraPreset: 'wheels',
+    formatValue: (v) => v.toFixed(2),
+  },
+  {
+    key: 'wheelOffset',
+    label: 'Độ mở trục bánh xe (Wheel Offset)',
+    minLabel: 'Lùi vào trong (0)',
+    maxLabel: 'Đẩy sát mép vè (1)',
+    cameraPreset: 'front_bumper',
     formatValue: (v) => v.toFixed(2),
   },
   {
@@ -161,19 +199,27 @@ const SHAPE_SLIDERS: ShapeSliderSpec[] = [
   },
   {
     key: 'wheelCamber',
-    label: 'Độ nghiêng bánh xe (Camber)',
+    label: 'Góc nghiêng bánh xe (Wheel Camber)',
     minLabel: 'Thẳng đứng 0° (0)',
-    maxLabel: 'Nghiêng choãi 15° (1)',
+    maxLabel: 'Nghiêng chữ A 15° (1)',
     cameraPreset: 'front_bumper',
     formatValue: (v) => `${v.toFixed(2)} (${(v * 15).toFixed(1)}°)`,
   },
   {
     key: 'spoilerSize',
-    label: 'Kích thước cánh gió sau',
+    label: 'Kích cỡ cánh gió sau (Rear Wing Scale)',
     minLabel: 'Ẩn cánh gió (0)',
     maxLabel: 'Cánh gió cỡ lớn (1)',
     cameraPreset: 'spoiler',
     formatValue: (v) => (v < 0.03 ? 'Ẩn (0.00)' : v.toFixed(2)),
+  },
+  {
+    key: 'wingAngle',
+    label: 'Độ vểnh cánh gió sau (Rear Wing Angle)',
+    minLabel: 'Nằm ngang (0°)',
+    maxLabel: 'Vểnh cao khí động học (24°)',
+    cameraPreset: 'spoiler',
+    formatValue: (v) => `${v.toFixed(2)} (${Math.round(v * 24)}°)`,
   },
 ];
 
@@ -344,7 +390,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
 
     const carParts = buildCarMesh(tuningRef.current);
     applyCarMorph(carParts, tuningRef.current);
-    carParts.fogSpotLight.visible = false;
+    applyHeadlightState(carParts, true, false, false, Boolean(tuningRef.current.fogLights));
     turntableGroup.add(carParts.car);
     meshPartsRef.current = carParts;
 
@@ -565,7 +611,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
   useEffect(() => {
     if (!isOpen || !meshPartsRef.current) return;
     applyCarMorph(meshPartsRef.current, tuning);
-    meshPartsRef.current.fogSpotLight.visible = false;
+    applyHeadlightState(meshPartsRef.current, true, false, false, Boolean(tuning.fogLights));
     triggerRenderRef.current?.();
   }, [isOpen, tuning]);
 

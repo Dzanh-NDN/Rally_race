@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   AdminState,
   AdminVerifyResult,
@@ -110,6 +111,7 @@ export class GameEngine {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly envTarget: THREE.WebGLRenderTarget;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sun: THREE.DirectionalLight;
   private world: WorldInstance;
@@ -237,12 +239,22 @@ export class GameEngine {
     });
     this.renderer.setSize(width, height);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = this.graphicsSettings.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envTarget = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envTarget.texture;
+    this.scene.environmentIntensity = 0.62;
+    roomEnv.dispose();
+    pmrem.dispose();
 
     this.hemiLight = new THREE.HemisphereLight(0xdaf0ff, 0x4b6b38, 0.65);
     this.scene.add(this.hemiLight);
@@ -283,6 +295,8 @@ export class GameEngine {
       isDrifting: false,
       driftScore: 0,
       driftRings: 0,
+      headlightsOn: this.carCtrl.getHeadlightsOn(),
+      hornActive: false,
     };
 
     this.spectateCtxPool = {
@@ -371,6 +385,25 @@ export class GameEngine {
       },
       onToggleLeaderboard: () => {
         this.callbacks.onToggleLeaderboard?.();
+      },
+      canUseAccessoryControls: () =>
+        (this.phase === 'racing' || this.phase === 'countdown') &&
+        this.cameraController.getSpectateTargetId() === null &&
+        !this.raceLapState.finished &&
+        !this.raceEnded &&
+        !this.garageOpen &&
+        !this.settingsOpen,
+      onToggleHeadlights: () => {
+        const on = this.carCtrl.toggleHeadlights();
+        this.latestTelemetry.headlightsOn = on;
+        this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
+        this.socketService.sendHeadlights(on);
+      },
+      onHornChange: (active) => {
+        this.sound.setLocalHorn(active);
+        this.latestTelemetry.hornActive = active;
+        this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
+        this.socketService.sendHorn(active);
       },
     });
 
@@ -553,8 +586,14 @@ export class GameEngine {
       onAdminAuthChange: (unlocked, error) => {
         this.callbacks.onAdminAuthChange?.(unlocked, error);
       },
+      onRemoteHorn: (playerId, active) => {
+        const mesh = this.remotePlayerManager.getPlayerMesh(playerId);
+        const dist = mesh ? this.carCtrl.car.position.distanceTo(mesh.position) : 25;
+        this.sound.setRemoteHorn(playerId, active, dist);
+      },
     });
 
+    this.socketService.setDynamicLightsEnabled(this.graphicsSettings.dynamicLights);
     this.remotePlayerManager.attachSocketService(this.socketService);
     this.cameraController.updateFollowCamera(true, 0, this.carCtrl.state, null, 0);
     this.emitSettingsSnapshot();
@@ -673,6 +712,7 @@ export class GameEngine {
     }
 
     this.carCtrl.setDynamicLightsEnabled(this.graphicsSettings.dynamicLights);
+    this.socketService?.setDynamicLightsEnabled(this.graphicsSettings.dynamicLights);
     this.applyRenderDistanceAndFog();
   }
 
@@ -688,6 +728,7 @@ export class GameEngine {
     this.hemiLight.intensity = atmo.ambientIntensity;
     this.sun.color.setHex(atmo.sunColor);
     this.sun.intensity = atmo.sunIntensity;
+    this.scene.environmentIntensity = this.currentMapId === 'night_city' ? 0.28 : 0.62;
     this.applyRenderDistanceAndFog();
   }
 
@@ -1189,6 +1230,16 @@ export class GameEngine {
     }
 
     this.remotePlayerManager.update(dt);
+    const activeRemoteHorns = this.sound.getActiveRemoteHornIds();
+    for (let i = 0; i < activeRemoteHorns.length; i++) {
+      const pid = activeRemoteHorns[i];
+      const mesh = this.remotePlayerManager.getPlayerMesh(pid);
+      if (mesh) {
+        this.sound.updateRemoteHornDistance(pid, this.carCtrl.car.position.distanceTo(mesh.position));
+      } else {
+        this.sound.clearRemoteHorn(pid);
+      }
+    }
     const nowMs = performance.now();
     if (this.roomInfo && nowMs - this.lastLeaderboardTime >= LEADERBOARD_INTERVAL_MS) {
       this.lastLeaderboardTime = nowMs;
@@ -1255,6 +1306,7 @@ export class GameEngine {
     this.socketService.connectAndJoin({
       ...params,
       carConfig: { ...this.currentTuning },
+      headlightsOn: this.carCtrl.getHeadlightsOn(),
     });
   }
 
@@ -1309,6 +1361,8 @@ export class GameEngine {
       isDrifting: false,
       driftScore: 0,
       driftRings: 0,
+      headlightsOn: this.carCtrl.getHeadlightsOn(),
+      hornActive: false,
     };
     this.callbacks.onTelemetry?.(this.latestTelemetry);
     this.setPhase('menu');
@@ -1604,6 +1658,7 @@ export class GameEngine {
     this.carCtrl.dispose();
     this.world.dispose();
     this.sound.dispose();
+    this.envTarget.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
