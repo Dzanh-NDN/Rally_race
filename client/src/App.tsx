@@ -59,6 +59,7 @@ const INITIAL_TELEMETRY: TelemetryData = {
   camName: 'Đuôi xe',
   isPointerLocked: false,
   isDrifting: false,
+  isInTheZone: false,
   driftScore: 0,
   driftRings: 0,
   headlightsOn: true,
@@ -92,7 +93,6 @@ export function App() {
   const [joinLoading, setJoinLoading] = useState(false);
   const [joinError, setJoinError] = useState('');
   const [countdown, setCountdown] = useState<number | 'GO' | null>(null);
-
   const [garageOpen, setGarageOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
@@ -102,7 +102,6 @@ export function App() {
   );
   const [telemetry, setTelemetry] = useState<TelemetryData>(INITIAL_TELEMETRY);
   const [driftNotice, setDriftNotice] = useState<DriftNotice | null>(null);
-
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [adminState, setAdminState] = useState<AdminState>(INITIAL_ADMIN);
   const [adminPanelOpen, setAdminPanelOpen] = useState(false);

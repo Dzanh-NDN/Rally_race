@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Flame, LogOut, Settings, Wrench } from 'lucide-react';
 import {
   ControlMode,
@@ -10,7 +10,10 @@ import {
   TransmissionMode,
 } from '../../types/game.types';
 import { formatKeyCode } from '../../services/storageService';
+import { getPipMirrorRect } from '../../engine/CameraController';
 import { GraphicsQuickMenu } from './GraphicsQuickMenu';
+import '../../styles/pip-mirror.css';
+import '../../styles/in-the-zone.css';
 
 export interface GameHUDProps {
   visible: boolean;
@@ -49,7 +52,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onChangeGraphics,
   onLeaveRoom,
 }) => {
+  const [viewportSize, setViewportSize] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 720,
+  }));
+
+  useEffect(() => {
+    const handleResize = () => {
+      const nextW = window.innerWidth;
+      const nextH = window.innerHeight;
+      setViewportSize((prev) =>
+        prev.width === nextW && prev.height === nextH
+          ? prev
+          : { width: nextW, height: nextH }
+      );
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
   if (!visible) return null;
+
+  const pipRect = getPipMirrorRect(viewportSize.width, viewportSize.height);
 
   const playerCount = roomInfo ? Object.keys(roomInfo.players || {}).length : 0;
   const isRaceMode = roomInfo?.mode === 'RACE';
@@ -108,6 +132,34 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {!isLobbyOpen && !isGarageOpen && !isSpectating && (
         <>
+          <div
+            className={`zone-vignette-overlay ${telemetry.isInTheZone ? 'active' : ''}`}
+            aria-hidden="true"
+          />
+          <div
+            className={`zone-badge ${telemetry.isInTheZone ? 'active' : ''}`}
+            role="status"
+            aria-live="polite"
+            aria-hidden={!telemetry.isInTheZone}
+          >
+            <span className="zone-badge-accent" />
+            <span>IN THE ZONE</span>
+          </div>
+          {telemetry.camMode === 3 && (
+            <div
+              className="pip-mirror-frame"
+              style={{
+                left: `${pipRect.left}px`,
+                top: `${pipRect.top}px`,
+                width: `${pipRect.width}px`,
+                height: `${pipRect.height}px`,
+              }}
+              aria-label="Gương chiếu trước"
+            >
+              <div className="pip-mirror-aperture" />
+              <div className="pip-mirror-badge">PHÍA TRƯỚC · FRONT</div>
+            </div>
+          )}
           {(isRaceMode || roomInfo?.mapId === 'endless_highway') && (
             <div
               className={`drift-hud-card ${telemetry.isDrifting ? 'drifting' : ''}`}

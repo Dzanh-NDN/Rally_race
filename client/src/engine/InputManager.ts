@@ -14,6 +14,7 @@ export const CAM_NAMES: Record<CameraMode, string> = {
   0: 'Đuôi xe',
   1: 'Nắp capo',
   2: 'Buồng lái',
+  3: 'Nhìn sau',
 };
 
 const MAX_STEER_RANGE = 450;
@@ -224,7 +225,7 @@ export class InputManager implements CarInputProvider {
   }
 
   public cycleCameraMode(): void {
-    this.camMode = ((this.camMode + 1) % 3) as CameraMode;
+    this.camMode = ((this.camMode + 1) % 4) as CameraMode;
     this.camBlend = 0;
     this.options.onCameraModeChange?.(this.camMode, CAM_NAMES[this.camMode]);
   }
@@ -314,7 +315,7 @@ export class InputManager implements CarInputProvider {
     } else if (activeCamMode === 1) {
       this.tmpPos.set(0, 1.24, 1.15).applyMatrix4(car.matrixWorld);
       this.tmpLook.set(0, 1.06, 16.0).applyMatrix4(car.matrixWorld);
-    } else {
+    } else if (activeCamMode === 2) {
       const eye = car.userData?.cockpitEyePos as
         | { x: number; y: number; z: number }
         | undefined;
@@ -323,6 +324,9 @@ export class InputManager implements CarInputProvider {
       const eyeZ = eye ? eye.z : -0.04;
       this.tmpPos.set(eyeX, eyeY, eyeZ).applyMatrix4(car.matrixWorld);
       this.tmpLook.set(eyeX, eyeY - 0.32, 14.0).applyMatrix4(car.matrixWorld);
+    } else {
+      this.tmpPos.set(0, 1.98, 2.85).applyMatrix4(car.matrixWorld);
+      this.tmpLook.set(0, 1.38, -16.0).applyMatrix4(car.matrixWorld);
     }
 
     if (snap) {

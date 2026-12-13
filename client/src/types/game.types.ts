@@ -4,7 +4,7 @@ export type TransmissionMode = 'auto' | 'manual';
 export type RoomMode = 'FREE_ROAM' | 'RACE';
 export type RoomStatus = 'FREE_ROAM' | 'WAITING' | 'RACING' | 'FINISHED';
 export type LobbyRoomStatus = 'WAITING' | 'RACING';
-export type CameraMode = 0 | 1 | 2;
+export type CameraMode = 0 | 1 | 2 | 3;
 export type RoomAction = 'join' | 'create';
 export type ToastType = 'join' | 'leave' | 'host';
 export type RaceEndReason = 'timeout' | 'all_finished';
@@ -267,6 +267,7 @@ export interface TelemetryData {
   camName: string;
   isPointerLocked: boolean;
   isDrifting: boolean;
+  isInTheZone: boolean;
   driftScore: number;
   driftRings: number;
   headlightsOn: boolean;

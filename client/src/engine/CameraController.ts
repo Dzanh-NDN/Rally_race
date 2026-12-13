@@ -11,6 +11,26 @@ const COCKPIT_FOV = 78;
 const MAX_SPEED_FOV_BOOST = 8;
 const SPECTATE_SWITCH_DELAY_MS = 500;
 
+export interface PipViewportRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  bottomY: number;
+}
+
+export function getPipMirrorRect(
+  viewportWidth: number,
+  viewportHeight: number
+): PipViewportRect {
+  const width = Math.round(Math.min(310, Math.max(180, viewportWidth * 0.23)));
+  const height = Math.round(Math.min(116, Math.max(68, width * 0.37)));
+  const top = 14;
+  const left = Math.round((viewportWidth - width) * 0.5);
+  const bottomY = Math.max(0, Math.round(viewportHeight - top - height));
+  return { left, top, width, height, bottomY };
+}
+
 export interface CameraControllerOptions {
   camera: THREE.PerspectiveCamera;
   sun: THREE.DirectionalLight;
@@ -36,13 +56,12 @@ export class CameraController {
   private readonly getSurfaceInfo: (x: number, z: number) => SurfaceInfo;
   private readonly remotePlayers: RemotePlayerManager;
   private readonly onCameraChange?: (mode: CameraMode, name: string) => void;
-  private inputManager: InputManager | null = null;
 
+  private inputManager: InputManager | null = null;
   private camMode: CameraMode = 0;
   private camBlend = 1;
   private currentFov = BASE_FOV;
   private orbitAngle = 0.75;
-
   private spectateTargetId: string | null = null;
   private lastSpectateCamTargetId: string | null = null;
   private preSpectateCamMode: CameraMode = 0;
@@ -58,6 +77,8 @@ export class CameraController {
   private readonly tmpLookOffset = new THREE.Vector3(0, 1.35, 0);
   private readonly orbitLookTarget = new THREE.Vector3();
   private readonly orbitCamGoal = new THREE.Vector3();
+  private readonly pipPos = new THREE.Vector3();
+  private readonly pipLook = new THREE.Vector3();
 
   constructor(options: CameraControllerOptions) {
     this.camera = options.camera;
@@ -125,7 +146,7 @@ export class CameraController {
       this.inputManager.cycleCameraMode();
       return;
     }
-    const next = ((this.camMode + 1) % 3) as CameraMode;
+    const next = ((this.camMode + 1) % 4) as CameraMode;
     this.setMode(next);
   }
 
@@ -137,7 +158,7 @@ export class CameraController {
 
   private applyModeSideEffects(mode: CameraMode, name: string): void {
     if (this.spectateTargetId) {
-      this.remotePlayers.setNameplateVisible(this.spectateTargetId, mode === 0);
+      this.remotePlayers.setNameplateVisible(this.spectateTargetId, mode === 0 || mode === 3);
     }
     this.onCameraChange?.(mode, name);
   }
@@ -148,7 +169,12 @@ export class CameraController {
   }
 
   public setSpectateTarget(playerId: string | null, ctx: SpectateContext): void {
-    if (ctx.mode !== 'RACE') return;
+    if (playerId !== null && !this.isSpectateAllowed(ctx.mode, ctx.raceLapFinished, ctx.raceEnded)) {
+      return;
+    }
+    if (playerId === null && ctx.raceLapFinished && !ctx.raceEnded) {
+      return;
+    }
     if (
       ctx.raceLapFinished &&
       this.finishedAtPerfMs !== null &&
@@ -156,33 +182,25 @@ export class CameraController {
     ) {
       return;
     }
+    if (playerId) {
+      const targetMesh = this.remotePlayers.getPlayerMesh(playerId);
+      if (!targetMesh || !targetMesh.visible) return;
+    }
     this.applySpectateTarget(playerId, ctx);
   }
 
   public applySpectateTarget(playerId: string | null, ctx: SpectateContext): void {
-    if (playerId !== null && !this.isSpectateAllowed(ctx.mode, ctx.raceLapFinished, ctx.raceEnded)) {
-      return;
-    }
-
-    if (playerId === null && ctx.raceLapFinished && !ctx.raceEnded) {
-      const activeIds = this.remotePlayers.getActiveSpectateIds(ctx.mode);
-      if (activeIds.length > 0) {
-        return;
-      }
-    }
-
     if (this.lastSpectateCamTargetId && this.lastSpectateCamTargetId !== playerId) {
       this.remotePlayers.setNameplateVisible(this.lastSpectateCamTargetId, true);
+      this.lastSpectateCamTargetId = null;
     }
-
     this.spectateTargetId = playerId;
     this.lastSpectateCamTargetId = playerId;
-
     if (playerId) {
       this.inputManager?.clearInputs();
       this.inputManager?.resetSteer();
       this.inputManager?.releasePointerLock();
-      this.remotePlayers.setNameplateVisible(playerId, this.camMode === 0);
+      this.remotePlayers.setNameplateVisible(playerId, this.camMode === 0 || this.camMode === 3);
       const targetMesh = this.remotePlayers.getPlayerMesh(playerId);
       if (targetMesh) {
         this.updateFollowCamera(true, 0, null, targetMesh, 0);
@@ -267,7 +285,7 @@ export class CameraController {
     } else if (activeCamMode === 1) {
       this.tmpPos.set(0, 1.24, 1.15).applyMatrix4(car.matrixWorld);
       this.tmpLook.set(0, 1.06, 16.0).applyMatrix4(car.matrixWorld);
-    } else {
+    } else if (activeCamMode === 2) {
       const eye = car.userData?.cockpitEyePos as
         | { x: number; y: number; z: number }
         | undefined;
@@ -276,6 +294,11 @@ export class CameraController {
       const eyeZ = eye ? eye.z : -0.04;
       this.tmpPos.set(eyeX, eyeY, eyeZ).applyMatrix4(car.matrixWorld);
       this.tmpLook.set(eyeX, eyeY - 0.32, 14.0).applyMatrix4(car.matrixWorld);
+    } else {
+      this.tmpPos.set(0, 1.98, 2.85).applyMatrix4(car.matrixWorld);
+      const minY = this.getSurfaceInfo(this.tmpPos.x, this.tmpPos.z).y + 0.85;
+      if (this.tmpPos.y < minY) this.tmpPos.y = minY;
+      this.tmpLook.set(0, 1.38, -16.0).applyMatrix4(car.matrixWorld);
     }
 
     if (snap) {
@@ -302,7 +325,7 @@ export class CameraController {
     }
 
     if (carState && carState.crashShake > 0.005) {
-      const amp = carState.crashShake * (activeCamMode === 0 ? 0.34 : 0.16);
+      const amp = carState.crashShake * (activeCamMode === 0 || activeCamMode === 3 ? 0.3 : 0.16);
       this.camera.position.x += (Math.random() - 0.5) * amp;
       this.camera.position.y += (Math.random() - 0.5) * amp;
       this.camera.position.z += (Math.random() - 0.5) * amp;
@@ -318,13 +341,27 @@ export class CameraController {
             ? THREE.MathUtils.clamp((Math.abs(speedKmh) - 60) * 0.025, 0, 3)
             : 0)
         : BASE_FOV +
-          (activeCamMode === 0 && !overrideTarget
+          ((activeCamMode === 0 || activeCamMode === 3) && !overrideTarget
             ? THREE.MathUtils.clamp((Math.abs(speedKmh) - 45) * 0.045, 0, MAX_SPEED_FOV_BOOST)
             : 0);
     this.updateDynamicFov(targetFov, snap ? 1 : dt);
 
     this.camera.lookAt(this.camTarget);
     this.updateSunTarget(car.position);
+  }
+
+  public updateFrontPipCamera(
+    pipCamera: THREE.PerspectiveCamera,
+    overrideTarget?: THREE.Object3D | null
+  ): void {
+    const car = overrideTarget || this.getCar();
+    car.updateMatrixWorld();
+    this.pipPos.set(0, 1.12, 2.7).applyMatrix4(car.matrixWorld);
+    const minY = this.getSurfaceInfo(this.pipPos.x, this.pipPos.z).y + 0.55;
+    if (this.pipPos.y < minY) this.pipPos.y = minY;
+    this.pipLook.set(0, 0.98, 28.0).applyMatrix4(car.matrixWorld);
+    pipCamera.position.copy(this.pipPos);
+    pipCamera.lookAt(this.pipLook);
   }
 
   public updateOrbitCamera(

@@ -39,6 +39,10 @@ export type {
 
 const GRAVITY_SLOPE = 14.5;
 const MAX_CLIMB_DEG = 35;
+const ZONE_ACTIVATION_SECONDS = 5;
+const ZONE_ENTER_SPEED_KMH = 150;
+const ZONE_EXIT_SPEED_KMH = 100;
+const ZONE_STAT_MULT = 1.5;
 
 export interface GearSpec {
   label: string;
@@ -79,6 +83,7 @@ export interface CarUpdateResult {
   rpmInt: number;
   steerNorm: number;
   isDrifting: boolean;
+  isInTheZone: boolean;
 }
 
 export interface CarNetworkState {
@@ -133,11 +138,9 @@ export interface CarController {
   ) => number;
   /** Cộng thêm `kmh` km/h vào vận tốc theo hướng xe (admin test nhanh). */
   boostSpeed: (kmh?: number) => void;
-  update: (dt: number, controls: CarInputProvider) => CarUpdateResult;
+  update: (dt: number, controls: CarInputProvider, isRearViewMode?: boolean) => CarUpdateResult;
   dispose: () => void;
 }
-
-
 
 function getEngineTorqueFactor(curRpm: number, curGear: number, vFwd: number): number {
   if (curGear === 1 && vFwd < 6 && curRpm >= 1000) {
@@ -207,6 +210,7 @@ export function createCar(
 
   syncWorldLighting();
   scene.add(car);
+
   const dummy = new THREE.Object3D();
 
   function applyTuning(config: Partial<CarTuningConfig> = {}): void {
@@ -252,7 +256,6 @@ export function createCar(
   const skidMesh = new THREE.InstancedMesh(skidGeo, skidMat, SKID_COUNT);
   skidMesh.frustumCulled = false;
   scene.add(skidMesh);
-
   for (let i = 0; i < SKID_COUNT; i++) {
     dummy.scale.set(0, 0, 0);
     dummy.updateMatrix();
@@ -292,8 +295,11 @@ export function createCar(
   let joltRoll = 0;
   let joltY = 0;
   let lastSteerAngle = 0;
-  const exhaustWorldPos = new THREE.Vector3();
+  let zoneTimer = 0;
+  let isInTheZone = false;
+  let hadZoneCollision = false;
 
+  const exhaustWorldPos = new THREE.Vector3();
   const centerSurfPool: SurfaceInfo = { y: 0, rough: 0, surface: '', grip: 1.0 };
   const probeSurfPool: SurfaceInfo = { y: 0, rough: 0, surface: '', grip: 1.0 };
   const hudResultPool: CarUpdateResult = {
@@ -305,6 +311,7 @@ export function createCar(
     rpmInt: 1000,
     steerNorm: 0,
     isDrifting: false,
+    isInTheZone: false,
   };
   const motionPool: CarMotion = { x: 0, z: 0, yaw: 0, vFwd: 0, speed: 0 };
   const netStatePool: CarNetworkState = {
@@ -352,6 +359,9 @@ export function createCar(
     rpm = 1000;
     prevVFwd = 0;
     shiftCooldown = 0;
+    zoneTimer = 0;
+    isInTheZone = false;
+    hadZoneCollision = false;
     state.crashShake = 0;
     joltPitch = 0;
     joltRoll = 0;
@@ -362,6 +372,9 @@ export function createCar(
 
   function setWorld(nextWorld: WorldInstance): void {
     activeWorld = nextWorld;
+    zoneTimer = 0;
+    isInTheZone = false;
+    hadZoneCollision = false;
     syncWorldLighting();
     for (let i = 0; i < SKID_COUNT; i++) {
       dummy.scale.set(0, 0, 0);
@@ -387,6 +400,9 @@ export function createCar(
     yawRate = 0;
     vibY = 0;
     prevVFwd = 0;
+    zoneTimer = 0;
+    isInTheZone = false;
+    hadZoneCollision = false;
     state.crashShake = 0;
     joltPitch = 0;
     joltRoll = 0;
@@ -510,6 +526,9 @@ export function createCar(
           vx = nx * bounce + tx * (vt * tangentDamp);
           vz = nz * bounce + tz * (vt * tangentDamp);
 
+          if (impactSpeed > 2.0) {
+            hadZoneCollision = true;
+          }
           if (impactSpeed > 1.2) {
             const rpmDrop = THREE.MathUtils.clamp(impactSpeed / 12, 0.2, 0.88);
             rpm = Math.max(1000, rpm * (1 - rpmDrop));
@@ -531,13 +550,14 @@ export function createCar(
       vx *= foliageDrag;
       vz *= foliageDrag;
     }
-
     return inSoftFoliage;
   }
 
-  function update(dt: number, controls: CarInputProvider): CarUpdateResult {
+  function update(dt: number, controls: CarInputProvider, isRearViewMode = false): CarUpdateResult {
+    hadZoneCollision = false;
+    const zoneBoost = isInTheZone ? ZONE_STAT_MULT : 1.0;
     const admin = typeof window !== 'undefined' && window.adminState?.isUnlocked ? window.adminState : null;
-    const speedMult = admin ? THREE.MathUtils.clamp(Number(admin.speedMultiplier) || 1, 1, 5) : 1;
+    const speedMult = admin ? THREE.MathUtils.clamp(Number(admin.speedMultiplier) || 1, 1, 50) : 1;
     const noclip = Boolean(admin?.noclip);
     const lowGrav = Boolean(admin?.lowGravity);
     // Super Steering: hệ số nhân góc đánh lái tối đa (1.0x - 2.5x)
@@ -600,10 +620,18 @@ export function createCar(
     const speedTurnScale = THREE.MathUtils.clamp(Math.hypot(vx, vz) / 3.2, 0, 1);
     const dirSign = vFwd0 >= -0.15 ? 1 : -1;
     const driftTurnBoost = handbrake ? 1.55 : isDrifting ? 1.18 : 1.0;
+    const zoneYawBoost = zoneBoost;
+    const zoneSteerLerpBoost = zoneBoost;
     const targetYawRate =
-      -steerAngle * 3.1 * speedTurnScale * dirSign * driftTurnBoost * (1 - steepSlip * 0.6);
+      -steerAngle *
+      3.1 *
+      speedTurnScale *
+      dirSign *
+      driftTurnBoost *
+      zoneYawBoost *
+      (1 - steepSlip * 0.6);
 
-    yawRate += (targetYawRate - yawRate) * Math.min(1, dt * (handbrake ? 7.5 : 11));
+    yawRate += (targetYawRate - yawRate) * Math.min(1, dt * (handbrake ? 7.5 : 11) * zoneSteerLerpBoost);
     car.rotation.y += yawRate * dt;
 
     yaw = car.rotation.y;
@@ -633,7 +661,7 @@ export function createCar(
           gear = -1;
           shiftCooldown = 0.25;
         } else {
-          const curMaxSpeed = GEARS[gear].maxSpeed * tuning.gearRatio * speedMult;
+          const curMaxSpeed = GEARS[gear].maxSpeed * tuning.gearRatio * speedMult * zoneBoost;
           const curWheelRpm = (Math.max(0, vFwd) / curMaxSpeed) * 8000;
           const accelRate = (vFwd - prevVFwd) / Math.max(dt, 0.001);
           if (
@@ -670,8 +698,19 @@ export function createCar(
     prevThrottle = throttle;
 
     const gInfo = GEARS[gear];
-    const effMaxSpeed = gear === 0 ? 0 : gInfo.maxSpeed * tuning.gearRatio * speedMult;
-    const effAccel = (gInfo.accel / tuning.gearRatio) * tuning.enginePower * speedMult;
+    const maxForwardSpeed = GEARS[6].maxSpeed * tuning.gearRatio * speedMult;
+    const isUnlockedReverse = gear === -1 && isRearViewMode;
+    const effMaxSpeed =
+      gear === 0
+        ? 0
+        : (isUnlockedReverse
+            ? maxForwardSpeed * 0.78
+            : gInfo.maxSpeed * tuning.gearRatio * speedMult) * zoneBoost;
+    const effAccel =
+      ((isUnlockedReverse ? 22.5 : gInfo.accel) / tuning.gearRatio) *
+      tuning.enginePower *
+      speedMult *
+      zoneBoost;
 
     let rawMechanicalRpm = 1000;
     if (gear >= 1) {
@@ -697,7 +736,8 @@ export function createCar(
 
     const slopeClimbTraction =
       isTooSteep && dF > 0.15 ? Math.max(0.05, 1 - steepSlip * 0.95) : isTooSteep ? 0.35 : 1.0;
-    const brakeGrip = isTooSteep ? 1 - steepSlip * 0.78 : 1.0;
+    const baseBrakeGrip = isTooSteep ? 1 - steepSlip * 0.78 : 1.0;
+    const brakeGrip = baseBrakeGrip * zoneBoost;
 
     if (gear >= 1) {
       if (throttle > 0 && vFwd < effMaxSpeed) {
@@ -710,7 +750,7 @@ export function createCar(
             1 - THREE.MathUtils.clamp(Math.max(0, vFwd) / 12.0, 0, 1),
             1.35
           );
-          const minCrawlAccel = (14.0 - (gear - 3) * 1.1) * tuning.enginePower;
+          const minCrawlAccel = (14.0 - (gear - 3) * 1.1) * tuning.enginePower * zoneBoost;
           driveAccel = Math.max(driveAccel, THREE.MathUtils.lerp(driveAccel, minCrawlAccel, launchBlend));
         }
         vFwd += driveAccel * capFade * slopeClimbTraction * throttle * dt;
@@ -723,7 +763,7 @@ export function createCar(
         else vFwd = Math.min(0, vFwd + 22 * brakeGrip * brakeInput * dt);
       }
       if (!throttle && !brakeInput) {
-        vFwd -= Math.sign(vFwd) * Math.min(Math.abs(vFwd), 2.8 * brakeGrip * dt);
+        vFwd -= Math.sign(vFwd) * Math.min(Math.abs(vFwd), 2.8 * baseBrakeGrip * dt);
       }
     } else if (gear === -1) {
       if (brakeInput > 0) {
@@ -735,14 +775,20 @@ export function createCar(
               : isTooSteep
                 ? 0.35
                 : 1.0;
-          vFwd = Math.max(-effMaxSpeed, vFwd - effAccel * revTraction * brakeInput * dt);
+          const revCapFade = isUnlockedReverse
+            ? THREE.MathUtils.clamp((effMaxSpeed - Math.max(0, -vFwd)) / 1.5, 0, 1)
+            : 1.0;
+          vFwd = Math.max(-effMaxSpeed, vFwd - effAccel * revCapFade * revTraction * brakeInput * dt);
         }
+      }
+      if (vFwd < -effMaxSpeed) {
+        vFwd += Math.min(-effMaxSpeed - vFwd, 24 * dt);
       }
       if (throttle > 0 && vFwd < -0.1) {
         vFwd = Math.min(0, vFwd + 32 * brakeGrip * throttle * dt);
       }
       if (!throttle && !brakeInput) {
-        vFwd -= Math.sign(vFwd) * Math.min(Math.abs(vFwd), 2.8 * brakeGrip * dt);
+        vFwd -= Math.sign(vFwd) * Math.min(Math.abs(vFwd), 2.8 * baseBrakeGrip * dt);
       }
     } else {
       if (brakeInput > 0) vFwd -= Math.sign(vFwd) * Math.min(Math.abs(vFwd), 30 * brakeGrip * dt);
@@ -766,7 +812,7 @@ export function createCar(
             ? 1.2
             : offroadDrag
           : 0.7;
-    const rollingDrag = baseRolling + (0.0014 * vFwd * Math.abs(vFwd)) / speedMult;
+    const rollingDrag = baseRolling + (0.0014 * vFwd * Math.abs(vFwd)) / (speedMult * zoneBoost);
     vFwd -= Math.sign(vFwd) * Math.min(Math.abs(vFwd), rollingDrag * dt);
 
     if (!wasAirborne && (isTooSteep || slopeDeg > 18 || Math.abs(vFwd) > 0.5 || handbrake)) {
@@ -782,6 +828,7 @@ export function createCar(
     if (isTooSteep) latGrip *= 1 - steepSlip * 0.78;
     // Bù lực bám ngang theo hệ số góc lái để xe bẻ gắt không bị văng đuôi (giữ nguyên khi phanh tay drift)
     if (steerMult > 1 && !handbrake) latGrip *= 1 + (steerMult - 1) * 1.2;
+    if (isInTheZone) latGrip *= zoneBoost;
     if (wasAirborne) latGrip = 0.25;
     vLat *= Math.exp(-latGrip * dt);
 
@@ -803,6 +850,7 @@ export function createCar(
     const hR = activeWorld.getSurfaceInfo(car.position.x - fx * 1.3, car.position.z - fz * 1.3, probeSurfPool).y;
     const hLeft = activeWorld.getSurfaceInfo(car.position.x - rx * 1.0, car.position.z - rz * 1.0, probeSurfPool).y;
     const hRight = activeWorld.getSurfaceInfo(car.position.x + rx * 1.0, car.position.z + rz * 1.0, probeSurfPool).y;
+
     const targetY = (hF + hR + hLeft + hRight) * 0.25;
     const targetPitch = -Math.atan2(hF - hR, 2.6);
     const targetRoll = Math.atan2(hLeft - hRight, 2.0);
@@ -867,6 +915,7 @@ export function createCar(
     chassis.position.y = meshParts.baseChassisY + vibY + joltY;
     chassis.rotation.x += joltPitch;
     chassis.rotation.z += joltRoll;
+
     joltY *= Math.exp(-dt * 14);
     joltPitch *= Math.exp(-dt * 12);
     joltRoll *= Math.exp(-dt * 12);
@@ -878,7 +927,6 @@ export function createCar(
       }
       if (w.front) w.pivot.rotation.y = -steerAngle * 1.1;
     }
-
     steeringWheel.rotation.z = steerAngle * 2.6;
     updateCarBackfire(meshParts, dt);
 
@@ -954,8 +1002,28 @@ export function createCar(
     hudResultPool.gear = gear;
     hudResultPool.gearLabel = gInfo.label;
     hudResultPool.rpmInt = Math.round(rpm);
+    const zoneSpeedKmh = Math.abs(vFwd) * 3.6;
+    if (hadZoneCollision) {
+      zoneTimer = 0;
+      isInTheZone = false;
+    } else if (isInTheZone) {
+      if (zoneSpeedKmh < ZONE_EXIT_SPEED_KMH) {
+        zoneTimer = 0;
+        isInTheZone = false;
+      }
+    } else if (zoneSpeedKmh > ZONE_ENTER_SPEED_KMH) {
+      zoneTimer += dt;
+      if (zoneTimer >= ZONE_ACTIVATION_SECONDS) {
+        zoneTimer = ZONE_ACTIVATION_SECONDS;
+        isInTheZone = true;
+      }
+    } else {
+      zoneTimer = 0;
+    }
+
     hudResultPool.steerNorm = steerNorm;
     hudResultPool.isDrifting = isDriftingFinal;
+    hudResultPool.isInTheZone = isInTheZone;
     return hudResultPool;
   }
 
@@ -1006,6 +1074,12 @@ export function createCar(
     vz = otherVz + nz * newVn + tz * newVt;
     prevVFwd = vx * Math.sin(car.rotation.y) + vz * Math.cos(car.rotation.y);
 
+    if (impactSpeed > 2.0) {
+      hadZoneCollision = true;
+      zoneTimer = 0;
+      isInTheZone = false;
+    }
+
     if (impactSpeed > 1.5) {
       const rpmDrop = THREE.MathUtils.clamp(impactSpeed / 16, 0.15, 0.75);
       rpm = Math.max(1000, rpm * (1 - rpmDrop));
@@ -1031,7 +1105,6 @@ export function createCar(
     vz += fz * dv;
     const vF = vx * fx + vz * fz;
     prevVFwd = vF;
-
     // Chọn số phù hợp với tốc độ mới để xe không bị hãm lại ngay vì vượt tốc độ tối đa của số hiện tại
     const adminNow = typeof window !== 'undefined' && window.adminState?.isUnlocked ? window.adminState : null;
     const speedMult = adminNow ? THREE.MathUtils.clamp(Number(adminNow.speedMultiplier) || 1, 1, 5) : 1;

@@ -9,6 +9,7 @@ export interface EngineAudioInput {
   speedKmh?: number;
   throttle?: number;
   active?: boolean;
+  isInTheZone?: boolean;
 }
 
 export interface ScreechAudioInput {
@@ -18,6 +19,7 @@ export interface ScreechAudioInput {
   steerNorm?: number;
   surfaceText?: string;
   active?: boolean;
+  isInTheZone?: boolean;
 }
 
 export class SoundSynth {
@@ -26,6 +28,8 @@ export class SoundSynth {
   private masterGain: GainNode | null = null;
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
+  private engineWarmthFilter: BiquadFilterNode | null = null;
+  private engineSubGain: GainNode | null = null;
   private engineOscMain: OscillatorNode | null = null;
   private engineOscSub: OscillatorNode | null = null;
   private screechGain: GainNode | null = null;
@@ -102,6 +106,11 @@ export class SoundSynth {
     this.engineFilter.frequency.value = 220;
     this.engineFilter.Q.value = 2.2;
 
+    this.engineWarmthFilter = this.ctx.createBiquadFilter();
+    this.engineWarmthFilter.type = 'lowshelf';
+    this.engineWarmthFilter.frequency.value = 185;
+    this.engineWarmthFilter.gain.value = 0;
+
     this.engineGain = this.ctx.createGain();
     this.engineGain.gain.value = 0;
 
@@ -113,13 +122,14 @@ export class SoundSynth {
     this.engineOscSub.type = 'triangle';
     this.engineOscSub.frequency.value = 21;
 
-    const subGain = this.ctx.createGain();
-    subGain.gain.value = 0.65;
+    this.engineSubGain = this.ctx.createGain();
+    this.engineSubGain.gain.value = 0.65;
 
     this.engineOscMain.connect(this.engineFilter);
-    this.engineOscSub.connect(subGain);
-    subGain.connect(this.engineFilter);
-    this.engineFilter.connect(this.engineGain);
+    this.engineOscSub.connect(this.engineSubGain);
+    this.engineSubGain.connect(this.engineFilter);
+    this.engineFilter.connect(this.engineWarmthFilter);
+    this.engineWarmthFilter.connect(this.engineGain);
     this.engineGain.connect(this.masterGain);
 
     this.engineOscMain.start();
@@ -198,6 +208,7 @@ export class SoundSynth {
     speedKmh = 0,
     throttle = 0,
     active = true,
+    isInTheZone = false,
   }: EngineAudioInput = {}): void {
     if (
       !this.initialized ||
@@ -214,6 +225,9 @@ export class SoundSynth {
     const now = this.ctx.currentTime;
     if (!active) {
       this.engineGain.gain.setTargetAtTime(0, now, 0.06);
+      this.engineWarmthFilter?.gain.setTargetAtTime(0, now, 0.12);
+      this.engineSubGain?.gain.setTargetAtTime(0.65, now, 0.12);
+      this.engineFilter.Q.setTargetAtTime(2.2, now, 0.12);
       return;
     }
 
@@ -223,12 +237,17 @@ export class SoundSynth {
 
     const mainFreq = 38 + rpmNorm * 118 + speedNorm * 18;
     const subFreq = mainFreq * 0.5;
-    const filterCutoff = 190 + rpmNorm * 780 + throttleBoost * 180;
-    const targetGain = 0.08 + rpmNorm * 0.14 + throttleBoost * 0.06;
+    const baseCutoff = 190 + rpmNorm * 780 + throttleBoost * 180;
+    const filterCutoff = isInTheZone ? baseCutoff * 1.12 : baseCutoff;
+    const baseGain = 0.08 + rpmNorm * 0.14 + throttleBoost * 0.06;
+    const targetGain = isInTheZone ? baseGain * 1.16 : baseGain;
 
     this.engineOscMain.frequency.setTargetAtTime(mainFreq, now, 0.045);
     this.engineOscSub.frequency.setTargetAtTime(subFreq, now, 0.045);
     this.engineFilter.frequency.setTargetAtTime(filterCutoff, now, 0.05);
+    this.engineFilter.Q.setTargetAtTime(isInTheZone ? 1.5 : 2.2, now, 0.18);
+    this.engineWarmthFilter?.gain.setTargetAtTime(isInTheZone ? 5.5 : 0, now, 0.22);
+    this.engineSubGain?.gain.setTargetAtTime(isInTheZone ? 0.9 : 0.65, now, 0.22);
     this.engineGain.gain.setTargetAtTime(targetGain, now, 0.05);
   }
 
@@ -239,6 +258,7 @@ export class SoundSynth {
     steerNorm = 0,
     surfaceText = '',
     active = true,
+    isInTheZone = false,
   }: ScreechAudioInput = {}): void {
     if (
       !this.initialized ||
@@ -269,10 +289,12 @@ export class SoundSynth {
       intensity *= 0.55;
     }
 
-    const targetGain = intensity * 0.11;
-    const centerFreq = 1050 + clamp(speedKmh / 140, 0, 1) * 520 + absSteer * 180;
+    const targetGain = intensity * 0.11 * (isInTheZone ? 0.34 : 1.0);
+    const centerFreq =
+      (1050 + clamp(speedKmh / 140, 0, 1) * 520 + absSteer * 180) * (isInTheZone ? 0.82 : 1.0);
 
     this.screechFilter.frequency.setTargetAtTime(centerFreq, now, 0.05);
+    this.screechFilter.Q.setTargetAtTime(isInTheZone ? 1.9 : 3.2, now, 0.16);
     this.screechGain.gain.setTargetAtTime(targetGain, now, 0.055);
   }
 
@@ -438,6 +460,8 @@ export class SoundSynth {
     if (!this.initialized || !this.ctx || !this.engineGain || !this.screechGain) return;
     const now = this.ctx.currentTime;
     this.engineGain.gain.setTargetAtTime(0, now, 0.05);
+    this.engineWarmthFilter?.gain.setTargetAtTime(0, now, 0.08);
+    this.engineSubGain?.gain.setTargetAtTime(0.65, now, 0.08);
     this.screechGain.gain.setTargetAtTime(0, now, 0.05);
     if (this.hornGain) {
       this.hornGain.gain.setTargetAtTime(0, now, 0.03);

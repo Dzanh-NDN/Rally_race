@@ -32,7 +32,7 @@ import {
 } from '../services/storageService';
 import { SocketService } from '../services/socketService';
 import { AutopilotAI } from './AutopilotAI';
-import { CameraController, SpectateContext } from './CameraController';
+import { CameraController, getPipMirrorRect, SpectateContext } from './CameraController';
 import { CarController, createCar } from './CarPhysics';
 import { DriftRingManager, DriftRingUpdateParams } from './DriftRingManager';
 import { CAM_NAMES, InputManager } from './InputManager';
@@ -42,7 +42,6 @@ import { TrafficManager } from './TrafficManager';
 import { createWorld, RoadInfo, SurfaceInfo, WorldInstance } from './WorldBuilder';
 
 export type ScreenPhase = 'menu' | 'lobby' | 'countdown' | 'racing';
-
 type RaceStatus = 'IDLE' | 'COUNTDOWN' | 'RACING' | 'ENDED';
 
 export interface RaceCountdownBannerData {
@@ -88,6 +87,9 @@ const FINISH_REQUEST_RETRY_MS = 1000;
 const CHECKPOINT_COUNT = 3;
 const CHECKPOINT_WINDOW = 0.03;
 const MAX_STEP_PER_FRAME = 0.1;
+const PIP_FOV = 58;
+const PIP_RENDER_SCALE = 0.55;
+const PIP_FAR_MAX = 350;
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -111,6 +113,14 @@ export class GameEngine {
 
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
+  private readonly frontPipCamera: THREE.PerspectiveCamera;
+  private readonly pipRenderTarget: THREE.WebGLRenderTarget;
+  private readonly pipBlitScene: THREE.Scene;
+  private readonly pipBlitCamera: THREE.OrthographicCamera;
+  private readonly pipBlitGeo: THREE.PlaneGeometry;
+  private readonly pipBlitMat: THREE.MeshBasicMaterial;
+  private readonly pipBlitMesh: THREE.Mesh;
+  private readonly rendererSizePool = new THREE.Vector2();
   private readonly renderer: THREE.WebGLRenderer;
   private readonly envTarget: THREE.WebGLRenderTarget;
   private readonly hemiLight: THREE.HemisphereLight;
@@ -154,6 +164,7 @@ export class GameEngine {
     speedKmh: 0,
     throttle: 0,
     active: true,
+    isInTheZone: false,
   };
   private readonly screechSoundParamsPool = {
     speedKmh: 0,
@@ -162,6 +173,7 @@ export class GameEngine {
     steerNorm: 0,
     surfaceText: '',
     active: true,
+    isInTheZone: false,
   };
   private readonly netMovePayloadPool = {
     x: 0,
@@ -235,6 +247,13 @@ export class GameEngine {
       0.1,
       this.graphicsSettings.renderDistance
     );
+    const initialPipRect = getPipMirrorRect(width, height);
+    this.frontPipCamera = new THREE.PerspectiveCamera(
+      PIP_FOV,
+      initialPipRect.width / initialPipRect.height,
+      0.2,
+      Math.min(this.graphicsSettings.renderDistance, PIP_FAR_MAX)
+    );
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
@@ -249,6 +268,32 @@ export class GameEngine {
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
+
+    const canHalfFloat =
+      this.renderer.capabilities.isWebGL2 &&
+      (this.renderer.extensions.has('EXT_color_buffer_half_float') ||
+        this.renderer.extensions.has('EXT_color_buffer_float'));
+    const pipRtW = Math.max(128, Math.round(initialPipRect.width * PIP_RENDER_SCALE));
+    const pipRtH = Math.max(48, Math.round(initialPipRect.height * PIP_RENDER_SCALE));
+    this.pipRenderTarget = new THREE.WebGLRenderTarget(pipRtW, pipRtH, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this.pipBlitScene = new THREE.Scene();
+    this.pipBlitCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.pipBlitGeo = new THREE.PlaneGeometry(2, 2);
+    this.pipBlitMat = new THREE.MeshBasicMaterial({
+      map: this.pipRenderTarget.texture,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.pipBlitMesh = new THREE.Mesh(this.pipBlitGeo, this.pipBlitMat);
+    this.pipBlitMesh.frustumCulled = false;
+    this.pipBlitScene.add(this.pipBlitMesh);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
@@ -298,6 +343,7 @@ export class GameEngine {
       camName: CAM_NAMES[0],
       isPointerLocked: false,
       isDrifting: false,
+      isInTheZone: false,
       driftScore: 0,
       driftRings: 0,
       headlightsOn: this.carCtrl.getHeadlightsOn(),
@@ -419,7 +465,6 @@ export class GameEngine {
         this.socketService.sendHorn(active);
       },
     });
-
     this.cameraController.setInputManager(this.inputManager);
 
     this.socketService = new SocketService(this.scene, this.world, {
@@ -685,7 +730,67 @@ export class GameEngine {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.updateFrontPipViewport(width, height);
   };
+
+  private updateFrontPipViewport(width: number, height: number): void {
+    const pipRect = getPipMirrorRect(width, height);
+    const nextAspect = pipRect.width / pipRect.height;
+    if (Math.abs(this.frontPipCamera.aspect - nextAspect) > 0.001) {
+      this.frontPipCamera.aspect = nextAspect;
+      this.frontPipCamera.updateProjectionMatrix();
+    }
+    const rtW = Math.max(128, Math.round(pipRect.width * PIP_RENDER_SCALE));
+    const rtH = Math.max(48, Math.round(pipRect.height * PIP_RENDER_SCALE));
+    if (this.pipRenderTarget.width !== rtW || this.pipRenderTarget.height !== rtH) {
+      this.pipRenderTarget.setSize(rtW, rtH);
+    }
+  }
+
+  private shouldRenderFrontPip(): boolean {
+    return (
+      this.cameraController.getMode() === 3 &&
+      (this.phase === 'racing' || this.phase === 'countdown') &&
+      !this.garageOpen &&
+      !this.settingsOpen &&
+      !this.raceLapState.finished &&
+      !this.raceEnded &&
+      this.cameraController.getSpectateTargetId() === null
+    );
+  }
+
+  private renderFrontPipView(): void {
+    this.renderer.getSize(this.rendererSizePool);
+    const fullW = this.rendererSizePool.x;
+    const fullH = this.rendererSizePool.y;
+    if (fullW <= 0 || fullH <= 0) return;
+
+    this.updateFrontPipViewport(fullW, fullH);
+    const pipRect = getPipMirrorRect(fullW, fullH);
+    this.cameraController.updateFrontPipCamera(this.frontPipCamera);
+
+    const prevShadowAutoUpdate = this.renderer.shadowMap.autoUpdate;
+    const prevAutoClear = this.renderer.autoClear;
+    this.renderer.shadowMap.autoUpdate = false;
+
+    this.renderer.autoClear = true;
+    this.renderer.setRenderTarget(this.pipRenderTarget);
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.frontPipCamera);
+
+    this.renderer.setRenderTarget(null);
+    this.renderer.setViewport(pipRect.left, pipRect.bottomY, pipRect.width, pipRect.height);
+    this.renderer.setScissor(pipRect.left, pipRect.bottomY, pipRect.width, pipRect.height);
+    this.renderer.setScissorTest(true);
+    this.renderer.autoClear = false;
+    this.renderer.render(this.pipBlitScene, this.pipBlitCamera);
+
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, fullW, fullH);
+    this.renderer.setScissor(0, 0, fullW, fullH);
+    this.renderer.autoClear = prevAutoClear;
+    this.renderer.shadowMap.autoUpdate = prevShadowAutoUpdate;
+  }
 
   private applyRenderDistanceAndFog(): void {
     const far = this.graphicsSettings.renderDistance;
@@ -701,6 +806,11 @@ export class GameEngine {
     if (this.camera.far !== far) {
       this.camera.far = far;
       this.camera.updateProjectionMatrix();
+    }
+    const pipFar = Math.min(far, PIP_FAR_MAX);
+    if (this.frontPipCamera.far !== pipFar) {
+      this.frontPipCamera.far = pipFar;
+      this.frontPipCamera.updateProjectionMatrix();
     }
   }
 
@@ -902,7 +1012,6 @@ export class GameEngine {
         }, 750);
       }
     };
-
     tick();
   }
 
@@ -944,7 +1053,6 @@ export class GameEngine {
     const lap = this.raceLapState;
     lap.checkpoints = [];
     lap.checkpointRadius = 0;
-
     if (this.world.isOpenTrack) {
       const span = this.world.finishU - startU;
       if (span <= 0.05) return;
@@ -988,9 +1096,9 @@ export class GameEngine {
     lap.finished = true;
     lap.totalProgress = lap.targetProgress;
     lap.finishTimeMs = finishTimeMs ?? this.pendingFinishTimeMs;
+
     this.cameraController.setFinishedAt(performance.now());
     this.cameraController.setFinishViewCenter(this.carCtrl.car.position);
-
     this.carCtrl.car.visible = false;
     this.inputManager.clearInputs();
     this.inputManager.resetSteer();
@@ -1004,7 +1112,6 @@ export class GameEngine {
       'host'
     );
     this.callbacks.onRaceFinished?.();
-
     this.cameraController.enterFinishedSpectatorMode(this.getSpectateContext());
     this.syncLeaderboardAndSpectate();
   }
@@ -1059,6 +1166,7 @@ export class GameEngine {
 
   private animate = (): void => {
     if (this.destroyed || this.isPageHidden) return;
+
     const rawDt = this.clock.getDelta();
     const dt = Math.min(rawDt, 0.05);
 
@@ -1103,13 +1211,16 @@ export class GameEngine {
       this.trafficManager.update(dt, this.carCtrl, false);
     } else if (this.phase === 'countdown') {
       this.cameraController.updateFollowCamera(false, dt, this.carCtrl.state, null, 0);
+      this.latestTelemetry.isInTheZone = false;
       const ep = this.engineSoundParamsPool;
       ep.rpm = 1000;
       ep.speedKmh = 0;
       ep.throttle = 0;
       ep.active = true;
+      ep.isInTheZone = false;
       this.sound.updateEngine(ep);
       this.screechSoundParamsPool.active = false;
+      this.screechSoundParamsPool.isInTheZone = false;
       this.sound.updateScreech(this.screechSoundParamsPool);
       const dp = this.driftUpdateParamsPool;
       dp.dt = dt;
@@ -1121,12 +1232,14 @@ export class GameEngine {
       this.driftRingManager.update(dp);
       this.trafficManager.update(dt, this.carCtrl, false);
     } else if (this.garageOpen || this.settingsOpen) {
+      this.latestTelemetry.isInTheZone = false;
       if (this.garageOpen) {
         this.cameraController.updateOrbitCamera(dt, 0.48);
       }
       this.sound.stopDrivingSounds();
       this.trafficManager.update(dt, this.carCtrl, false);
     } else if (activeSpectateId) {
+      this.latestTelemetry.isInTheZone = false;
       this.cameraController.updateSpectating(dt, this.getSpectateContext());
       this.sound.stopDrivingSounds();
       const dp = this.driftUpdateParamsPool;
@@ -1139,6 +1252,7 @@ export class GameEngine {
       this.driftRingManager.update(dp);
       this.trafficManager.update(dt, this.carCtrl, false);
     } else if (this.raceLapState.finished || this.raceEnded) {
+      this.latestTelemetry.isInTheZone = false;
       this.sound.stopDrivingSounds();
       const finishCenter = this.cameraController.getFinishViewCenter();
       if (this.raceLapState.finished && !this.raceEnded && finishCenter) {
@@ -1157,7 +1271,8 @@ export class GameEngine {
         this.inputManager,
         () => this.resetCarOnTrack()
       );
-      const hud = this.carCtrl.update(dt, driver);
+      const isRearCamMode = this.cameraController.getMode() === 3;
+      const hud = this.carCtrl.update(dt, driver, isRearCamMode);
       const inputs = driver.getInputs();
 
       this.world.updateDynamicWorld?.(this.carCtrl.car.position.x, this.carCtrl.car.position.z);
@@ -1195,6 +1310,7 @@ export class GameEngine {
       tel.rpmInt = hud.rpmInt;
       tel.steerNorm = hud.steerNorm;
       tel.isDrifting = hud.isDrifting;
+      tel.isInTheZone = hud.isInTheZone;
       tel.camMode = this.cameraController.getMode();
       tel.camName = this.cameraController.getModeName();
       tel.isPointerLocked = this.inputManager.isPointerLocked();
@@ -1211,6 +1327,7 @@ export class GameEngine {
       ep.speedKmh = hud.speedKmh;
       ep.throttle = inputs.throttle;
       ep.active = true;
+      ep.isInTheZone = hud.isInTheZone;
       this.sound.updateEngine(ep);
 
       const sp = this.screechSoundParamsPool;
@@ -1220,6 +1337,7 @@ export class GameEngine {
       sp.steerNorm = hud.steerNorm;
       sp.surfaceText = hud.surfaceText;
       sp.active = true;
+      sp.isInTheZone = hud.isInTheZone;
       this.sound.updateScreech(sp);
 
       if (this.raceLapState.active && !this.raceLapState.finished && !this.raceEnded) {
@@ -1309,6 +1427,9 @@ export class GameEngine {
     }
 
     this.renderer.render(this.scene, this.camera);
+    if (this.shouldRenderFrontPip()) {
+      this.renderFrontPipView();
+    }
     if (this.isSoftwareGl) {
       this.afterDraw(this.animate);
     } else {
@@ -1421,6 +1542,7 @@ export class GameEngine {
       camName: this.cameraController.getModeName(),
       isPointerLocked: false,
       isDrifting: false,
+      isInTheZone: false,
       driftScore: 0,
       driftRings: 0,
       headlightsOn: this.carCtrl.getHeadlightsOn(),
@@ -1499,6 +1621,10 @@ export class GameEngine {
       this.inputManager.clearInputs();
       this.inputManager.releasePointerLock();
       this.sound.stopDrivingSounds();
+      if (this.latestTelemetry.isInTheZone) {
+        this.latestTelemetry.isInTheZone = false;
+        this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
+      }
     } else {
       this.clock.getDelta();
       if (
@@ -1729,6 +1855,9 @@ export class GameEngine {
     this.world.dispose();
     this.sound.dispose();
     this.envTarget.dispose();
+    this.pipRenderTarget.dispose();
+    this.pipBlitGeo.dispose();
+    this.pipBlitMat.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
