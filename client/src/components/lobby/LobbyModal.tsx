@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Wrench } from 'lucide-react';
-import { RoomInfo, getMapLabel } from '../../types/game.types';
+import { Check, Copy, Flag, Wrench } from 'lucide-react';
+import {
+  clampRaceLaps,
+  DEFAULT_RACE_LAPS,
+  RoomInfo,
+  getMapLabel,
+} from '../../types/game.types';
 
 export interface LobbyModalProps {
   isOpen: boolean;
@@ -31,6 +36,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   const amHost = roomInfo.myId === roomInfo.hostId;
   const hostPlayer = players.find((p) => p.id === roomInfo.hostId);
   const hostName = hostPlayer?.name || 'Chủ phòng';
+  const totalLaps = clampRaceLaps(roomInfo.totalLaps, DEFAULT_RACE_LAPS);
 
   const handleCopy = async () => {
     const code = roomInfo.roomId.trim();
@@ -83,6 +89,17 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
           </div>
         </div>
 
+        <div className="lobby-race-meta-bar">
+          <div className="lobby-race-meta-item">
+            <Flag size={14} />
+            <span>Số vòng đua:</span>
+            <strong className="tabular-nums">{totalLaps} vòng</strong>
+          </div>
+          <div className="lobby-race-meta-fia tabular-nums">
+            FIA: 25 · 18 · 15 · 12 · 10 (+2 FL)
+          </div>
+        </div>
+
         <div className="lobby-list-header">
           <span>Tay đua trong phòng</span>
           <span className="lobby-count tabular-nums">{players.length}/5</span>
@@ -119,8 +136,8 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
         <div className="lobby-status-msg">
           {amHost
-            ? 'Bạn là chủ phòng! Bấm "BẮT ĐẦU ĐUA" khi mọi người đã sẵn sàng.'
-            : `Đang chờ chủ phòng (${hostName}) bấm bắt đầu cuộc đua...`}
+            ? `Bạn là chủ phòng! Đấu ${totalLaps} vòng — Bấm "BẮT ĐẦU ĐUA" khi sẵn sàng.`
+            : `Chặng đua ${totalLaps} vòng — Đang chờ chủ phòng (${hostName}) bấm bắt đầu...`}
         </div>
 
         <div className="lobby-actions">

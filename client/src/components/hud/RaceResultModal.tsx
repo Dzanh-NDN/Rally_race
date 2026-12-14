@@ -1,21 +1,31 @@
 import React, { useEffect } from 'react';
-import { Award, LogOut, RotateCcw, Trophy } from 'lucide-react';
+import { Award, LogOut, RotateCcw, Trophy, Zap } from 'lucide-react';
 import {
   getMapLabel,
   LeaderboardEntry,
   MapId,
+  RACE_FINISH_COUNTDOWN_SECONDS,
   RaceEndReason,
 } from '../../types/game.types';
 
 export interface RaceResultModalProps {
   isOpen: boolean;
   mapId?: MapId | null;
+  totalLaps?: number;
   reason?: RaceEndReason;
   results: LeaderboardEntry[];
   isHost: boolean;
   onLeaveToMenu: () => void;
   onReturnToLobby: () => void;
 }
+
+const FIA_POINTS_FALLBACK: Record<number, number> = {
+  1: 25,
+  2: 18,
+  3: 15,
+  4: 12,
+  5: 10,
+};
 
 function formatRaceTime(ms: number): string {
   const safeMs = Math.max(0, Math.round(ms));
@@ -39,6 +49,7 @@ function getRankTierClass(rank: number): string {
 export const RaceResultModal: React.FC<RaceResultModalProps> = ({
   isOpen,
   mapId,
+  totalLaps,
   reason,
   results,
   isHost,
@@ -54,18 +65,14 @@ export const RaceResultModal: React.FC<RaceResultModalProps> = ({
 
   if (!isOpen) return null;
 
-  const sortedResults = [...results].sort((a, b) => {
-    const scoreA = a.totalScore ?? a.driftScore ?? 0;
-    const scoreB = b.totalScore ?? b.driftScore ?? 0;
-    if (scoreB !== scoreA) return scoreB - scoreA;
-    return a.rank - b.rank;
-  });
+  const sortedResults = [...results].sort((a, b) => a.rank - b.rank);
 
   const mapLabel = getMapLabel(mapId);
+  const resolvedLaps = totalLaps ?? sortedResults[0]?.totalLaps;
   const reasonLabel =
     reason === 'all_finished'
       ? 'Tất cả tay đua đã hoàn thành chặng đua'
-      : 'Đã hết 20 giây đếm ngược chốt kết quả';
+      : `Đã hết ${RACE_FINISH_COUNTDOWN_SECONDS} giây đếm ngược chốt kết quả`;
 
   return (
     <div
@@ -80,6 +87,12 @@ export const RaceResultModal: React.FC<RaceResultModalProps> = ({
           <div className="race-result-kicker">
             <Trophy size={15} />
             <span>{mapLabel}</span>
+            {typeof resolvedLaps === 'number' && resolvedLaps > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">{resolvedLaps} vòng</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>{reasonLabel}</span>
           </div>
@@ -94,20 +107,35 @@ export const RaceResultModal: React.FC<RaceResultModalProps> = ({
               <tr>
                 <th>Hạng</th>
                 <th>Tay đua</th>
-                <th>Thời gian</th>
-                <th>{mapId === 'endless_highway' ? 'Lạng Lách' : 'Điểm Drift'}</th>
-                <th>Tổng điểm</th>
+                <th>Tổng thời gian</th>
+                <th>Fastest Lap</th>
+                <th>Điểm FIA</th>
               </tr>
             </thead>
             <tbody>
               {sortedResults.map((entry, idx) => {
                 const rank = entry.rank || idx + 1;
                 const tierClass = getRankTierClass(rank);
-                const driftScore = entry.driftScore ?? 0;
-                const driftRings = entry.driftRings ?? Math.floor(driftScore / 500);
-                const timeScore = entry.timeScore ?? 0;
-                const totalScore = entry.totalScore ?? timeScore + driftScore;
                 const hasFinishTime = entry.finished && typeof entry.finishTimeMs === 'number';
+                const hasBestLap =
+                  typeof entry.bestLapMs === 'number' &&
+                  Number.isFinite(entry.bestLapMs) &&
+                  entry.bestLapMs > 0;
+                const isFastestLap = Boolean(entry.isFastestLap);
+                const flBonus =
+                  typeof entry.fastestLapBonus === 'number'
+                    ? entry.fastestLapBonus
+                    : entry.finished && isFastestLap
+                      ? 2
+                      : 0;
+                const fiaPoints =
+                  typeof entry.fiaPoints === 'number'
+                    ? entry.fiaPoints
+                    : entry.finished
+                      ? (FIA_POINTS_FALLBACK[rank] ?? 0) + flBonus
+                      : 0;
+                const completedLaps = entry.completedLaps ?? 0;
+                const entryTotalLaps = entry.totalLaps ?? resolvedLaps ?? 3;
 
                 return (
                   <tr
@@ -130,29 +158,39 @@ export const RaceResultModal: React.FC<RaceResultModalProps> = ({
                       <span className="race-result-player-name">{entry.name}</span>
                       {entry.isMe && <span className="tag-me">Bạn</span>}
                       {entry.isHost && <span className="tag-host">[HOST]</span>}
+                      {isFastestLap && (
+                        <span className="race-fl-badge" title="Vòng chạy nhanh nhất trận">
+                          <Zap size={11} />
+                          <span>FASTEST LAP</span>
+                        </span>
+                      )}
                     </td>
                     <td className="race-result-time-cell tabular-nums">
                       {hasFinishTime ? (
                         <span className="race-time-done">{formatRaceTime(entry.finishTimeMs!)}</span>
                       ) : (
-                        <span className="race-time-dnf">{entry.statusText || 'Chưa xong'}</span>
+                        <div className="race-dnf-stack">
+                          <span className="race-time-dnf">{entry.statusText || 'DNF'}</span>
+                          <span className="race-dnf-laps">
+                            ({completedLaps}/{entryTotalLaps} vòng)
+                          </span>
+                        </div>
                       )}
                     </td>
                     <td className="race-result-drift-cell tabular-nums">
-                      <span className="race-drift-pts">
-                        +{driftScore.toLocaleString('vi-VN')}
-                      </span>
-                      <span className="race-drift-rings">
-                        ({driftRings} {mapId === 'endless_highway' ? 'lần' : 'vòng'})
-                      </span>
+                      {hasBestLap ? (
+                        <span className={`race-bestlap-val ${isFastestLap ? 'fastest' : ''}`}>
+                          {formatRaceTime(entry.bestLapMs!)}
+                        </span>
+                      ) : (
+                        <span className="race-drift-rings">--:--.--</span>
+                      )}
                     </td>
                     <td className="race-result-total-cell tabular-nums">
-                      <span className="race-total-score">
-                        {totalScore.toLocaleString('vi-VN')}
-                      </span>
-                      {hasFinishTime && timeScore > 0 && (
-                        <span className="race-time-pts">
-                          TG: +{timeScore.toLocaleString('vi-VN')}
+                      <span className="race-total-score">+{fiaPoints} đ</span>
+                      {flBonus > 0 && (
+                        <span className="race-time-pts race-fl-bonus">
+                          (+{flBonus} đ Fastest Lap)
                         </span>
                       )}
                     </td>

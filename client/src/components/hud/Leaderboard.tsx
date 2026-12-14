@@ -81,9 +81,13 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
             } else if (entry.finished) {
               rightText = finishedText;
             } else if (raceFinished) {
-              rightText = entry.statusText || 'Chưa xong';
+              rightText = entry.statusText || 'DNF';
             } else {
-              rightText = `${Math.round(entry.progress * 100)}%`;
+              const lapNum = entry.currentLap ?? 1;
+              const totLaps = entry.totalLaps ?? 3;
+              const cpNum = entry.currentCheckpoint ?? 0;
+              const totCp = entry.totalCheckpoints ?? 4;
+              rightText = `L${Math.min(lapNum, totLaps)}/${totLaps} · CP${cpNum}/${totCp}`;
             }
 
             return (

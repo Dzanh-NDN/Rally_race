@@ -5,7 +5,9 @@ import {
   AdminVerifyResult,
   CameraMode,
   CarTuningConfig,
+  clampRaceLaps,
   ControlMode,
+  DEFAULT_RACE_LAPS,
   DriftNotice,
   GameSettings,
   GraphicsSettings,
@@ -14,6 +16,8 @@ import {
   MapId,
   getMapLabel,
   normalizeMapId,
+  RACE_CHECKPOINT_COUNT,
+  RACE_FINISH_COUNTDOWN_SECONDS,
   RaceEndReason,
   RoomInfo,
   RoomMode,
@@ -34,6 +38,7 @@ import { SocketService } from '../services/socketService';
 import { AutopilotAI } from './AutopilotAI';
 import { CameraController, getPipMirrorRect, SpectateContext } from './CameraController';
 import { CarController, createCar } from './CarPhysics';
+import { disposeObject3D } from './disposeObject3D';
 import { DriftRingManager, DriftRingUpdateParams } from './DriftRingManager';
 import { CAM_NAMES, InputManager } from './InputManager';
 import { RemotePlayerManager } from './RemotePlayerManager';
@@ -53,6 +58,9 @@ export interface RaceCountdownBannerData {
 export interface RaceEndedSummaryData {
   reason: RaceEndReason;
   mapId: MapId;
+  totalLaps: number;
+  fastestLapPlayerId?: string | null;
+  fastestLapMs?: number | null;
   results: LeaderboardEntry[];
 }
 
@@ -83,9 +91,19 @@ const FOG_COLOR = 0xecd2ae;
 const TELEMETRY_INTERVAL_MS = 40;
 const LEADERBOARD_INTERVAL_MS = 250;
 const MIN_RACE_TIME_BEFORE_FINISH_MS = 3000;
+const MIN_LAP_TIME_MS = 2000;
 const FINISH_REQUEST_RETRY_MS = 1000;
-const CHECKPOINT_COUNT = 3;
-const CHECKPOINT_WINDOW = 0.03;
+const CHECKPOINT_COUNT = RACE_CHECKPOINT_COUNT;
+const CHECKPOINT_WINDOW = 0.032;
+
+function formatLapShort(ms: number): string {
+  const safeMs = Math.max(0, Math.round(ms));
+  const centis = Math.floor((safeMs % 1000) / 10);
+  const totalSeconds = Math.floor(safeMs / 1000);
+  const seconds = totalSeconds % 60;
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(centis).padStart(2, '0')}`;
+}
 const MAX_STEP_PER_FRAME = 0.1;
 const PIP_FOV = 58;
 const PIP_RENDER_SCALE = 0.55;
@@ -191,18 +209,45 @@ export class GameEngine {
     finishTimeMs: null as number | null,
     driftScore: 0,
     driftRings: 0,
+    currentLap: 1,
+    completedLaps: 0,
+    currentCheckpoint: 0,
+    distToNextCheckpoint: 0,
+    bestLapMs: null as number | null,
   };
   private readonly spectateCtxPool: SpectateContext;
+
+  private myRaceSlot = 0;
+  private checkpointGateGroup: THREE.Group | null = null;
 
   private readonly raceLapState = {
     active: false,
     finished: false,
+    totalLaps: DEFAULT_RACE_LAPS,
+    currentLap: 1,
+    completedLaps: 0,
+    nextCheckpointIndex: 0,
     prevU: 0,
+    lapSignedProgress: 0,
     totalProgress: 0,
     targetProgress: 1,
     startTimeMs: null as number | null,
+    currentLapStartTimeMs: null as number | null,
     finishTimeMs: null as number | null,
-    checkpoints: [] as Array<{ u: number; hit: boolean }>,
+    lapTimesMs: [] as number[],
+    bestLapMs: null as number | null,
+    distToNextCheckpoint: 0,
+    finishPoint: { x: 0, y: 0, z: 0 },
+    checkpoints: [] as Array<{
+      index: number;
+      u: number;
+      relU: number;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      hit: boolean;
+    }>,
     checkpointRadius: 0,
   };
 
@@ -348,6 +393,12 @@ export class GameEngine {
       driftRings: 0,
       headlightsOn: this.carCtrl.getHeadlightsOn(),
       hornActive: false,
+      currentLap: 1,
+      totalLaps: DEFAULT_RACE_LAPS,
+      currentCheckpoint: 0,
+      totalCheckpoints: CHECKPOINT_COUNT,
+      currentLapTimeMs: 0,
+      bestLapMs: null,
     };
 
     this.spectateCtxPool = {
@@ -468,9 +519,11 @@ export class GameEngine {
     this.cameraController.setInputManager(this.inputManager);
 
     this.socketService = new SocketService(this.scene, this.world, {
-      onRoomJoined: ({ roomId, mode, mapId, status, hostId, myId, playerName, players }) => {
+      onRoomJoined: ({ roomId, mode, mapId, totalLaps, status, hostId, myId, playerName, players }) => {
         this.callbacks.onJoinLoadingChange?.(false);
         this.callbacks.onClearToasts?.();
+        const resolvedLaps = clampRaceLaps(totalLaps, DEFAULT_RACE_LAPS);
+        this.raceLapState.totalLaps = resolvedLaps;
         this.resetRaceLapState();
         this.stopRaceEndCountdown();
         this.raceEnded = false;
@@ -486,12 +539,20 @@ export class GameEngine {
           roomId,
           mode,
           mapId: resolvedMapId,
+          totalLaps: resolvedLaps,
           status,
           hostId,
           myId,
           players,
         };
         this.roomInfo = info;
+        this.latestTelemetry.totalLaps = resolvedLaps;
+        this.latestTelemetry.currentLap = 1;
+        this.latestTelemetry.currentCheckpoint = 0;
+        this.latestTelemetry.totalCheckpoints = CHECKPOINT_COUNT;
+        this.latestTelemetry.currentLapTimeMs = 0;
+        this.latestTelemetry.bestLapMs = null;
+        this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
         this.callbacks.onRoomInfoChange?.(info);
         this.callbacks.onToast?.(`${playerName} đã vào phòng`, 'join');
 
@@ -529,8 +590,13 @@ export class GameEngine {
         }
         this.syncLeaderboardAndSpectate();
       },
-      onRaceStarting: ({ mySlot, countdownSec }) => {
+      onRaceStarting: ({ mySlot, countdownSec, totalLaps }) => {
         this.resetPlayerRaceState();
+        this.myRaceSlot = mySlot;
+        this.raceLapState.totalLaps = clampRaceLaps(
+          totalLaps,
+          this.roomInfo?.totalLaps ?? DEFAULT_RACE_LAPS
+        );
         this.raceStatus = 'COUNTDOWN';
         this.placeCarAtGridSlot(mySlot);
         const car = this.carCtrl.car;
@@ -550,6 +616,11 @@ export class GameEngine {
             finishTimeMs: null,
             driftScore: 0,
             driftRings: 0,
+            currentLap: 1,
+            completedLaps: 0,
+            currentCheckpoint: 0,
+            distToNextCheckpoint: this.raceLapState.distToNextCheckpoint,
+            bestLapMs: null,
           },
           true
         );
@@ -584,6 +655,10 @@ export class GameEngine {
         this.cameraController.resetSpectateState(false);
 
         const myId = this.socketService.getMyPlayerId();
+        const summaryTotalLaps = clampRaceLaps(
+          payload.totalLaps,
+          this.roomInfo?.totalLaps ?? this.raceLapState.totalLaps
+        );
         this.finalRaceResults = (payload.results || []).map((item) => ({
           id: item.id,
           name: item.name,
@@ -592,9 +667,16 @@ export class GameEngine {
           isMe: item.id === myId,
           speedKmh: item.speedKmh,
           progress: item.progress,
+          completedLaps: item.completedLaps ?? (item.finished ? summaryTotalLaps : 0),
+          totalLaps: item.totalLaps ?? summaryTotalLaps,
+          bestLapMs: item.bestLapMs ?? null,
+          lapTimesMs: item.lapTimesMs ?? [],
+          isFastestLap: Boolean(item.isFastestLap),
+          fiaPoints: item.fiaPoints ?? 0,
+          fastestLapBonus: item.fastestLapBonus ?? 0,
           finished: item.finished,
           finishTimeMs: item.finishTimeMs,
-          statusText: item.finished ? null : item.statusText || 'Chưa xong',
+          statusText: item.finished ? null : item.statusText || 'DNF',
           driftScore: item.driftScore ?? 0,
           driftRings: item.driftRings ?? 0,
           timeScore: item.timeScore ?? 0,
@@ -607,19 +689,23 @@ export class GameEngine {
         this.callbacks.onRaceEnded?.({
           reason: payload.reason,
           mapId: normalizeMapId(payload.mapId || this.currentMapId),
+          totalLaps: summaryTotalLaps,
+          fastestLapPlayerId: payload.fastestLapPlayerId ?? null,
+          fastestLapMs: payload.fastestLapMs ?? null,
           results: this.finalRaceResults,
         });
         this.callbacks.onToast?.(
           payload.reason === 'all_finished'
             ? '🏁 Tất cả tay đua đã về đích! Cuộc đua kết thúc.'
-            : '⏱️ Hết 20 giây! Cuộc đua đã kết thúc.',
+            : `⏱️ Hết ${RACE_FINISH_COUNTDOWN_SECONDS} giây! Cuộc đua đã kết thúc.`,
           'host'
         );
       },
       onReturnedToLobby: (info) => {
+        this.roomInfo = info;
+        this.raceLapState.totalLaps = clampRaceLaps(info.totalLaps, DEFAULT_RACE_LAPS);
         this.resetPlayerRaceState();
         this.raceStatus = 'IDLE';
-        this.roomInfo = info;
         this.callbacks.onRoomInfoChange?.(info);
         this.carCtrl.teleportTo(this.world.getFreeRoamSpawn());
         this.inputManager.resetSteer();
@@ -874,6 +960,7 @@ export class GameEngine {
   }
 
   private rebuildWorld(mapId: MapId): void {
+    this.disposeCheckpointGate();
     const nextMapId = normalizeMapId(mapId);
     this.world = createWorld(this.scene, nextMapId, this.world);
     this.currentMapId = nextMapId;
@@ -895,22 +982,44 @@ export class GameEngine {
   }
 
   private resetRaceLapState(): void {
+    const preservedLaps = clampRaceLaps(
+      this.roomInfo?.totalLaps ?? this.raceLapState.totalLaps,
+      DEFAULT_RACE_LAPS
+    );
     this.raceLapState.active = false;
     this.raceLapState.finished = false;
+    this.raceLapState.totalLaps = preservedLaps;
+    this.raceLapState.currentLap = 1;
+    this.raceLapState.completedLaps = 0;
+    this.raceLapState.nextCheckpointIndex = 0;
     this.raceLapState.prevU = 0;
+    this.raceLapState.lapSignedProgress = 0;
     this.raceLapState.totalProgress = 0;
     this.raceLapState.targetProgress = 1;
     this.raceLapState.startTimeMs = null;
+    this.raceLapState.currentLapStartTimeMs = null;
     this.raceLapState.finishTimeMs = null;
+    this.raceLapState.lapTimesMs = [];
+    this.raceLapState.bestLapMs = null;
+    this.raceLapState.distToNextCheckpoint = 0;
     this.raceLapState.checkpoints = [];
     this.raceLapState.checkpointRadius = 0;
     this.pendingFinishTimeMs = null;
     this.lastFinishRequestMs = 0;
     this.finishAckPending = false;
+    this.updateCheckpointGateVisual();
     this.cameraController.setFinishViewCenter(null);
     this.cameraController.setFinishedAt(null);
     this.driftRingManager.reset();
     this.trafficManager.reset();
+    if (this.latestTelemetry) {
+      this.latestTelemetry.currentLap = 1;
+      this.latestTelemetry.totalLaps = preservedLaps;
+      this.latestTelemetry.currentCheckpoint = 0;
+      this.latestTelemetry.totalCheckpoints = CHECKPOINT_COUNT;
+      this.latestTelemetry.currentLapTimeMs = 0;
+      this.latestTelemetry.bestLapMs = null;
+    }
   }
 
   private stopRaceEndCountdown(): void {
@@ -924,7 +1033,7 @@ export class GameEngine {
 
   private startRaceEndCountdown(finisherId: string, finisherName: string, countdownSec: number): void {
     this.stopRaceEndCountdown();
-    const safeSec = Math.max(1, Math.round(countdownSec || 20));
+    const safeSec = Math.max(1, Math.round(countdownSec || RACE_FINISH_COUNTDOWN_SECONDS));
     this.raceEndDeadlinePerfMs = performance.now() + safeSec * 1000;
 
     const myId = this.socketService.getMyPlayerId();
@@ -965,17 +1074,21 @@ export class GameEngine {
 
     this.raceLapState.active = true;
     this.raceLapState.finished = false;
+    this.raceLapState.currentLap = 1;
+    this.raceLapState.completedLaps = 0;
+    this.raceLapState.nextCheckpointIndex = 0;
     this.raceLapState.prevU = spawn.u;
+    this.raceLapState.lapSignedProgress = 0;
     this.raceLapState.totalProgress = 0;
-    if (this.world.isOpenTrack) {
-      this.raceLapState.targetProgress = Math.max(0.01, this.world.finishU - spawn.u);
-    } else {
-      const distToStart =
-        spawn.distToStart ?? 3.6 + Math.min(4, Math.max(0, Math.floor(slotIndex))) * 3.8;
-      this.raceLapState.targetProgress = 1 + distToStart / this.world.curveLength;
-    }
+    this.raceLapState.targetProgress = 1;
     this.raceLapState.startTimeMs = null;
+    this.raceLapState.currentLapStartTimeMs = null;
     this.raceLapState.finishTimeMs = null;
+    this.raceLapState.lapTimesMs = [];
+    this.raceLapState.bestLapMs = null;
+    this.buildCheckpoints();
+    this.updateDistToNextCheckpoint();
+    this.updateCheckpointGateVisual();
   }
 
   private stopCountdown(): void {
@@ -1027,6 +1140,108 @@ export class GameEngine {
     this.callbacks.onSpectateTargetsChange?.([], null);
   }
 
+  private sampleWorldPoseAtU(rawU: number): { x: number; y: number; z: number; yaw: number } {
+    const samples = this.world.samples;
+    if (!samples || samples.length === 0) {
+      return { x: 0, y: 0, z: 0, yaw: 0 };
+    }
+    const u = this.world.isOpenTrack
+      ? THREE.MathUtils.clamp(rawU, 0, 1)
+      : ((rawU % 1) + 1) % 1;
+    const maxIdx = samples.length - 1;
+    const fIdx = u * maxIdx;
+    const idx0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
+    const idx1 = this.world.isOpenTrack ? Math.min(maxIdx, idx0 + 1) : (idx0 + 1) % samples.length;
+    const frac = fIdx - idx0;
+    const s0 = samples[idx0];
+    const s1 = samples[idx1];
+    const x = THREE.MathUtils.lerp(s0.p.x, s1.p.x, frac);
+    const y = THREE.MathUtils.lerp(s0.p.y, s1.p.y, frac);
+    const z = THREE.MathUtils.lerp(s0.p.z, s1.p.z, frac);
+    const tx = THREE.MathUtils.lerp(s0.ht.x, s1.ht.x, frac);
+    const tz = THREE.MathUtils.lerp(s0.ht.z, s1.ht.z, frac);
+    return { x, y, z, yaw: Math.atan2(tx, tz) };
+  }
+
+  private ensureCheckpointGate(): THREE.Group {
+    if (this.checkpointGateGroup) return this.checkpointGateGroup;
+    const group = new THREE.Group();
+    const gateWidth = 10.5;
+    const gateHeight = 5.2;
+
+    const pylonGeo = new THREE.BoxGeometry(0.45, gateHeight, 0.45);
+    const pylonMat = new THREE.MeshStandardMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.9,
+      roughness: 0.3,
+      metalness: 0.4,
+    });
+    const bannerGeo = new THREE.BoxGeometry(gateWidth + 0.6, 0.55, 0.45);
+    const bannerMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.15,
+      roughness: 0.25,
+    });
+    const stripGeo = new THREE.PlaneGeometry(gateWidth, 1.3);
+    const stripMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    const leftPylon = new THREE.Mesh(pylonGeo, pylonMat);
+    leftPylon.position.set(-gateWidth / 2, gateHeight / 2, 0);
+    const rightPylon = new THREE.Mesh(pylonGeo, pylonMat);
+    rightPylon.position.set(gateWidth / 2, gateHeight / 2, 0);
+    const banner = new THREE.Mesh(bannerGeo, bannerMat);
+    banner.position.set(0, gateHeight + 0.2, 0);
+    const strip = new THREE.Mesh(stripGeo, stripMat);
+    strip.rotation.x = -Math.PI / 2;
+    strip.position.set(0, 0.08, 0);
+
+    group.add(leftPylon, rightPylon, banner, strip);
+    group.visible = false;
+    this.scene.add(group);
+    this.checkpointGateGroup = group;
+    return group;
+  }
+
+  private disposeCheckpointGate(): void {
+    if (!this.checkpointGateGroup) return;
+    this.scene.remove(this.checkpointGateGroup);
+    disposeObject3D(this.checkpointGateGroup);
+    this.checkpointGateGroup = null;
+  }
+
+  private updateCheckpointGateVisual(): void {
+    const lap = this.raceLapState;
+    const shouldShow =
+      this.roomInfo?.mode === 'RACE' &&
+      lap.active &&
+      !lap.finished &&
+      !this.raceEnded &&
+      lap.nextCheckpointIndex < lap.checkpoints.length &&
+      (this.phase === 'racing' || this.phase === 'countdown');
+
+    if (!shouldShow) {
+      if (this.checkpointGateGroup) {
+        this.checkpointGateGroup.visible = false;
+      }
+      return;
+    }
+
+    const cp = lap.checkpoints[lap.nextCheckpointIndex];
+    if (!cp) return;
+    const gate = this.ensureCheckpointGate();
+    gate.position.set(cp.x, cp.y, cp.z);
+    gate.rotation.set(0, cp.yaw, 0);
+    gate.visible = true;
+  }
+
   private armRaceStart(): void {
     this.raceStatus = 'RACING';
     this.raceEnded = false;
@@ -1037,44 +1252,256 @@ export class GameEngine {
     const lap = this.raceLapState;
     const car = this.carCtrl.car;
     const info = this.world.getClosestRoadInfo(car.position.x, car.position.z);
+    const nowPerf = performance.now();
     lap.active = true;
     lap.finished = false;
+    lap.totalLaps = clampRaceLaps(
+      this.roomInfo?.totalLaps ?? lap.totalLaps,
+      DEFAULT_RACE_LAPS
+    );
+    lap.currentLap = 1;
+    lap.completedLaps = 0;
+    lap.nextCheckpointIndex = 0;
     lap.finishTimeMs = null;
+    lap.lapTimesMs = [];
+    lap.bestLapMs = null;
     this.pendingFinishTimeMs = null;
     this.lastFinishRequestMs = 0;
     this.finishAckPending = false;
     lap.totalProgress = 0;
     lap.prevU = info.u;
-    lap.startTimeMs = performance.now();
-    this.buildCheckpoints(info.u);
+
+    if (this.world.isOpenTrack) {
+      const span = Math.max(0.05, this.world.finishU - this.world.startU);
+      lap.lapSignedProgress = (info.u - this.world.startU) / span;
+    } else {
+      let deltaU = ((info.u - this.world.startU + 1.5) % 1) - 0.5;
+      if (deltaU > 0.25) deltaU -= 1;
+      lap.lapSignedProgress = deltaU;
+    }
+
+    lap.startTimeMs = nowPerf;
+    lap.currentLapStartTimeMs = nowPerf;
+    this.buildCheckpoints();
+    this.updateDistToNextCheckpoint();
+    this.updateCheckpointGateVisual();
   }
 
-  private buildCheckpoints(startU: number): void {
+  private buildCheckpoints(): void {
     const lap = this.raceLapState;
     lap.checkpoints = [];
     lap.checkpointRadius = 0;
+    const finishPose = this.sampleWorldPoseAtU(this.world.finishU);
+    lap.finishPoint = { x: finishPose.x, y: finishPose.y, z: finishPose.z };
+
     if (this.world.isOpenTrack) {
-      const span = this.world.finishU - startU;
+      const span = this.world.finishU - this.world.startU;
       if (span <= 0.05) return;
-      for (let k = 1; k <= CHECKPOINT_COUNT; k += 1) {
-        lap.checkpoints.push({ u: startU + (span * k) / (CHECKPOINT_COUNT + 1), hit: false });
+      for (let k = 0; k < CHECKPOINT_COUNT; k += 1) {
+        const relU = (k + 1) / (CHECKPOINT_COUNT + 1);
+        const u = this.world.startU + span * relU;
+        const pose = this.sampleWorldPoseAtU(u);
+        lap.checkpoints.push({
+          index: k,
+          u,
+          relU,
+          x: pose.x,
+          y: pose.y,
+          z: pose.z,
+          yaw: pose.yaw,
+          hit: false,
+        });
       }
       lap.checkpointRadius = CHECKPOINT_WINDOW * span;
     } else {
-      for (let k = 1; k <= CHECKPOINT_COUNT; k += 1) {
-        lap.checkpoints.push({ u: (startU + k / (CHECKPOINT_COUNT + 1)) % 1, hit: false });
+      for (let k = 0; k < CHECKPOINT_COUNT; k += 1) {
+        const relU = (k + 1) / (CHECKPOINT_COUNT + 1);
+        const u = (this.world.startU + relU) % 1;
+        const pose = this.sampleWorldPoseAtU(u);
+        lap.checkpoints.push({
+          index: k,
+          u,
+          relU,
+          x: pose.x,
+          y: pose.y,
+          z: pose.z,
+          yaw: pose.yaw,
+          hit: false,
+        });
       }
       lap.checkpointRadius = CHECKPOINT_WINDOW;
     }
   }
 
-  private updateCheckpoints(u: number): void {
-    for (const cp of this.raceLapState.checkpoints) {
-      if (cp.hit) continue;
-      let d = Math.abs(u - cp.u);
-      if (!this.world.isOpenTrack) d = Math.min(d, 1 - d);
-      if (d <= this.raceLapState.checkpointRadius) cp.hit = true;
+  private updateDistToNextCheckpoint(): void {
+    const lap = this.raceLapState;
+    const target =
+      lap.nextCheckpointIndex < lap.checkpoints.length
+        ? lap.checkpoints[lap.nextCheckpointIndex]
+        : lap.finishPoint;
+    lap.distToNextCheckpoint = Math.hypot(
+      this.carCtrl.car.position.x - target.x,
+      this.carCtrl.car.position.z - target.z
+    );
+  }
+
+  private updateRaceLapProgress(roadInfo: RoadInfo, nowPerf: number): void {
+    const lap = this.raceLapState;
+    const prevU = lap.prevU;
+    const currU = roadInfo.u;
+    const step = this.world.isOpenTrack
+      ? currU - prevU
+      : ((currU - prevU + 1.5) % 1) - 0.5;
+    lap.prevU = currU;
+
+    const openSpan = this.world.isOpenTrack
+      ? Math.max(0.05, this.world.finishU - this.world.startU)
+      : 1;
+    if (Math.abs(step) <= MAX_STEP_PER_FRAME) {
+      lap.lapSignedProgress += this.world.isOpenTrack ? step / openSpan : step;
     }
+
+    // 1. Kiểm tra tuần tự Checkpoint kế tiếp (chỉ chấp nhận khi tiến về phía trước)
+    if (lap.nextCheckpointIndex < lap.checkpoints.length && step > 0) {
+      const cp = lap.checkpoints[lap.nextCheckpointIndex];
+      const distToCp = Math.hypot(
+        this.carCtrl.car.position.x - cp.x,
+        this.carCtrl.car.position.z - cp.z
+      );
+
+      let passed = false;
+      if (lap.lapSignedProgress >= cp.relU - 0.14) {
+        if (this.world.isOpenTrack) {
+          passed =
+            (prevU <= cp.u && currU >= cp.u) ||
+            (Math.abs(currU - cp.u) <= lap.checkpointRadius && distToCp <= 45);
+        } else {
+          const prevRel = (((prevU - this.world.startU) % 1) + 1) % 1;
+          const currRel = (((currU - this.world.startU) % 1) + 1) % 1;
+          passed =
+            (prevRel <= cp.relU && currRel >= cp.relU && currRel - prevRel < 0.25) ||
+            (Math.abs(currRel - cp.relU) <= CHECKPOINT_WINDOW && distToCp <= 45);
+        }
+      }
+
+      if (passed) {
+        cp.hit = true;
+        const passedIdx = cp.index;
+        lap.nextCheckpointIndex += 1;
+        this.updateDistToNextCheckpoint();
+        this.updateCheckpointGateVisual();
+        this.socketService.sendCheckpointPassed({
+          lap: lap.currentLap,
+          checkpointIndex: passedIdx,
+          distToNextCheckpoint: lap.distToNextCheckpoint,
+        });
+      }
+    }
+
+    this.updateDistToNextCheckpoint();
+
+    // Cập nhật overall progress [0..0.999]
+    const clampedLapFraction = THREE.MathUtils.clamp(
+      (lap.nextCheckpointIndex + 0.5) / (CHECKPOINT_COUNT + 1),
+      0,
+      0.999
+    );
+    const lapFraction = Math.max(
+      THREE.MathUtils.clamp(lap.lapSignedProgress, 0, 0.999),
+      lap.nextCheckpointIndex > 0 ? clampedLapFraction * 0.85 : 0
+    );
+    lap.totalProgress = lap.finished
+      ? 1
+      : THREE.MathUtils.clamp(
+          (lap.completedLaps + lapFraction) / Math.max(1, lap.totalLaps),
+          0,
+          0.999
+        );
+
+    // 2. Kiểm tra cán vạch đích sau khi đã qua TOÀN BỘ Checkpoint theo đúng thứ tự
+    if (lap.nextCheckpointIndex < lap.checkpoints.length || step <= 0 || !this.canCheckFinish()) {
+      return;
+    }
+
+    let crossedFinish = false;
+    let postFinishRel = 0;
+    if (this.world.isOpenTrack) {
+      crossedFinish = currU >= this.world.finishU && lap.lapSignedProgress >= 0.82;
+    } else {
+      const prevFinishRel = (((prevU - this.world.finishU) % 1) + 1) % 1;
+      const currFinishRel = (((currU - this.world.finishU) % 1) + 1) % 1;
+      crossedFinish =
+        prevFinishRel > 0.72 && currFinishRel < 0.28 && lap.lapSignedProgress >= 0.82;
+      postFinishRel = currFinishRel;
+    }
+
+    if (!crossedFinish) return;
+
+    const lapRefMs = lap.currentLapStartTimeMs ?? lap.startTimeMs ?? nowPerf;
+    const lapElapsedMs = Math.max(100, Math.round(nowPerf - lapRefMs));
+    if (lapElapsedMs < MIN_LAP_TIME_MS) return;
+
+    if (lap.currentLap < lap.totalLaps) {
+      const completedLapNum = lap.currentLap;
+      lap.lapTimesMs.push(lapElapsedMs);
+      lap.bestLapMs = lap.bestLapMs === null ? lapElapsedMs : Math.min(lap.bestLapMs, lapElapsedMs);
+      lap.completedLaps = completedLapNum;
+      lap.currentLap = completedLapNum + 1;
+      lap.nextCheckpointIndex = 0;
+      lap.currentLapStartTimeMs = nowPerf;
+      for (const cp of lap.checkpoints) {
+        cp.hit = false;
+      }
+      this.driftRingManager.reset();
+
+      if (this.world.isOpenTrack) {
+        const nextSpawn = this.world.getGridSpawn(this.myRaceSlot);
+        this.carCtrl.teleportTo(nextSpawn);
+        this.world.updateDynamicWorld?.(this.carCtrl.car.position.x, this.carCtrl.car.position.z);
+        this.cameraController.updateFollowCamera(true, 0, this.carCtrl.state, null, 0);
+        lap.prevU = nextSpawn.u;
+        lap.lapSignedProgress = -Math.max(0, (this.world.startU - nextSpawn.u) / openSpan);
+      } else {
+        lap.lapSignedProgress = postFinishRel;
+      }
+
+      this.updateDistToNextCheckpoint();
+      this.updateCheckpointGateVisual();
+      this.socketService.sendLapCompleted({
+        lap: completedLapNum,
+        lapTimeMs: lapElapsedMs,
+        bestLapMs: lap.bestLapMs,
+      });
+      this.callbacks.onToast?.(
+        `🏁 Vòng ${completedLapNum}/${lap.totalLaps} · ${formatLapShort(lapElapsedMs)}`,
+        'host'
+      );
+      return;
+    }
+
+    // Hoàn thành vòng cuối -> Cán đích!
+    const totalFinishMs = lap.startTimeMs
+      ? Math.max(0, Math.round(nowPerf - lap.startTimeMs))
+      : lapElapsedMs;
+    lap.lapTimesMs.push(lapElapsedMs);
+    lap.bestLapMs = lap.bestLapMs === null ? lapElapsedMs : Math.min(lap.bestLapMs, lapElapsedMs);
+    lap.completedLaps = lap.totalLaps;
+    lap.nextCheckpointIndex = lap.checkpoints.length;
+    lap.distToNextCheckpoint = 0;
+    this.updateCheckpointGateVisual();
+
+    this.pendingFinishTimeMs = totalFinishMs;
+    this.lastFinishRequestMs = nowPerf;
+    this.finishAckPending = true;
+    this.socketService.sendFinishRace({
+      finishTimeMs: totalFinishMs,
+      lastLapTimeMs: lapElapsedMs,
+      lapTimesMs: [...lap.lapTimesMs],
+      bestLapMs: lap.bestLapMs,
+      driftScore: this.getBonusScoreTotal(),
+      driftRings: this.getBonusCountTotal(),
+    });
+    this.onLocalPlayerFinished(totalFinishMs);
   }
 
   private canCheckFinish(): boolean {
@@ -1084,7 +1511,7 @@ export class GameEngine {
     if (!lap.active || lap.finished || this.raceEnded) return false;
     if (lap.startTimeMs === null) return false;
     if (performance.now() - lap.startTimeMs < MIN_RACE_TIME_BEFORE_FINISH_MS) return false;
-    if (lap.checkpoints.length > 0 && !lap.checkpoints.some((cp) => cp.hit)) return false;
+    if (lap.nextCheckpointIndex < lap.checkpoints.length) return false;
     return true;
   }
 
@@ -1094,8 +1521,11 @@ export class GameEngine {
     if (this.roomInfo?.mode !== 'RACE' || this.raceStatus !== 'RACING') return;
 
     lap.finished = true;
-    lap.totalProgress = lap.targetProgress;
+    lap.completedLaps = lap.totalLaps;
+    lap.totalProgress = 1;
+    lap.distToNextCheckpoint = 0;
     lap.finishTimeMs = finishTimeMs ?? this.pendingFinishTimeMs;
+    this.updateCheckpointGateVisual();
 
     this.cameraController.setFinishedAt(performance.now());
     this.cameraController.setFinishViewCenter(this.carCtrl.car.position);
@@ -1145,13 +1575,22 @@ export class GameEngine {
     }
 
     const lapProgress = this.raceLapState.active
-      ? this.raceLapState.totalProgress / this.raceLapState.targetProgress
+      ? this.raceLapState.finished
+        ? 1
+        : Math.min(0.999, Math.max(0, this.raceLapState.totalProgress))
       : 0;
     const { entries, targets } = this.remotePlayerManager.buildLeaderboardAndSpectate(
       {
         speedKmh: this.latestTelemetry.speedKmh,
         lapActive: this.raceLapState.active,
         progress: lapProgress,
+        totalLaps: this.raceLapState.totalLaps,
+        currentLap: this.raceLapState.currentLap,
+        completedLaps: this.raceLapState.completedLaps,
+        currentCheckpoint: this.raceLapState.nextCheckpointIndex,
+        totalCheckpoints: CHECKPOINT_COUNT,
+        distToNextCheckpoint: this.raceLapState.distToNextCheckpoint,
+        bestLapMs: this.raceLapState.bestLapMs,
         finished: this.raceLapState.finished,
         finishTimeMs: this.raceLapState.finishTimeMs,
         driftScore: this.getBonusScoreTotal(),
@@ -1178,6 +1617,10 @@ export class GameEngine {
         this.lastFinishRequestMs = nowPerf;
         this.socketService.sendFinishRace({
           finishTimeMs: this.pendingFinishTimeMs,
+          lastLapTimeMs:
+            this.raceLapState.lapTimesMs[this.raceLapState.lapTimesMs.length - 1] ?? null,
+          lapTimesMs: [...this.raceLapState.lapTimesMs],
+          bestLapMs: this.raceLapState.bestLapMs,
           driftScore: this.getBonusScoreTotal(),
           driftRings: this.getBonusCountTotal(),
         });
@@ -1316,6 +1759,17 @@ export class GameEngine {
       tel.isPointerLocked = this.inputManager.isPointerLocked();
       tel.driftScore = this.getBonusScoreTotal();
       tel.driftRings = this.getBonusCountTotal();
+      tel.currentLap = this.raceLapState.currentLap;
+      tel.totalLaps = this.raceLapState.totalLaps;
+      tel.currentCheckpoint = this.raceLapState.nextCheckpointIndex;
+      tel.totalCheckpoints = CHECKPOINT_COUNT;
+      tel.currentLapTimeMs =
+        this.raceLapState.active &&
+        !this.raceLapState.finished &&
+        this.raceLapState.currentLapStartTimeMs !== null
+          ? Math.max(0, Math.round(now - this.raceLapState.currentLapStartTimeMs))
+          : 0;
+      tel.bestLapMs = this.raceLapState.bestLapMs;
 
       if (now - this.lastTelemetryTime >= TELEMETRY_INTERVAL_MS) {
         this.lastTelemetryTime = now;
@@ -1346,32 +1800,7 @@ export class GameEngine {
           this.carCtrl.car.position.z,
           this.roadInfoPool
         );
-        const step = this.world.isOpenTrack
-          ? roadInfo.u - this.raceLapState.prevU
-          : ((roadInfo.u - this.raceLapState.prevU + 1.5) % 1) - 0.5;
-        if (Math.abs(step) <= MAX_STEP_PER_FRAME) {
-          this.raceLapState.totalProgress += step;
-        }
-        this.raceLapState.prevU = roadInfo.u;
-        this.updateCheckpoints(roadInfo.u);
-
-        if (
-          this.canCheckFinish() &&
-          this.raceLapState.totalProgress >= this.raceLapState.targetProgress
-        ) {
-          const nowPerf = performance.now();
-          this.pendingFinishTimeMs = this.raceLapState.startTimeMs
-            ? Math.max(0, Math.round(nowPerf - this.raceLapState.startTimeMs))
-            : 0;
-          this.lastFinishRequestMs = nowPerf;
-          this.finishAckPending = true;
-          this.socketService.sendFinishRace({
-            finishTimeMs: this.pendingFinishTimeMs,
-            driftScore: this.getBonusScoreTotal(),
-            driftRings: this.getBonusCountTotal(),
-          });
-          this.onLocalPlayerFinished(this.pendingFinishTimeMs);
-        }
+        this.updateRaceLapProgress(roadInfo, now);
       }
 
       if (this.socketService.isConnected()) {
@@ -1380,7 +1809,7 @@ export class GameEngine {
         const lapProgress = this.raceLapState.active
           ? this.raceLapState.finished
             ? 1
-            : Math.min(1, Math.max(0, this.raceLapState.totalProgress / this.raceLapState.targetProgress))
+            : Math.min(0.999, Math.max(0, this.raceLapState.totalProgress))
           : 0;
         const np = this.netMovePayloadPool;
         np.x = car.position.x;
@@ -1398,6 +1827,11 @@ export class GameEngine {
         np.finishTimeMs = this.raceLapState.finishTimeMs;
         np.driftScore = this.getBonusScoreTotal();
         np.driftRings = this.getBonusCountTotal();
+        np.currentLap = this.raceLapState.currentLap;
+        np.completedLaps = this.raceLapState.completedLaps;
+        np.currentCheckpoint = this.raceLapState.nextCheckpointIndex;
+        np.distToNextCheckpoint = this.raceLapState.distToNextCheckpoint;
+        np.bestLapMs = this.raceLapState.bestLapMs;
         this.socketService.sendPlayerState(np, false);
       }
     }
@@ -1483,6 +1917,7 @@ export class GameEngine {
     roomId: string;
     mode: RoomMode;
     mapId?: MapId;
+    totalLaps?: number;
   }): void {
     this.sound.unlock();
     this.callbacks.onJoinLoadingChange?.(true);
@@ -1547,6 +1982,12 @@ export class GameEngine {
       driftRings: 0,
       headlightsOn: this.carCtrl.getHeadlightsOn(),
       hornActive: false,
+      currentLap: 1,
+      totalLaps: DEFAULT_RACE_LAPS,
+      currentCheckpoint: 0,
+      totalCheckpoints: CHECKPOINT_COUNT,
+      currentLapTimeMs: 0,
+      bestLapMs: null,
     };
     this.callbacks.onTelemetry?.(this.latestTelemetry);
     this.setPhase('menu');
@@ -1789,14 +2230,21 @@ export class GameEngine {
     this.cameraController.updateFollowCamera(true, 0, this.carCtrl.state, null, 0);
 
     if (this.raceLapState.active && !this.raceLapState.finished) {
-      this.raceLapState.checkpoints.forEach((cp) => {
+      const lap = this.raceLapState;
+      while (lap.nextCheckpointIndex < lap.checkpoints.length) {
+        const cp = lap.checkpoints[lap.nextCheckpointIndex];
         cp.hit = true;
-      });
-      this.raceLapState.prevU = finishSpawn.u;
-      this.raceLapState.totalProgress = Math.max(
-        0,
-        this.raceLapState.targetProgress - 10 / this.world.curveLength
-      );
+        this.socketService.sendCheckpointPassed({
+          lap: lap.currentLap,
+          checkpointIndex: cp.index,
+          distToNextCheckpoint: 10,
+        });
+        lap.nextCheckpointIndex += 1;
+      }
+      lap.prevU = finishSpawn.u;
+      lap.lapSignedProgress = 0.96;
+      lap.distToNextCheckpoint = 10;
+      this.updateCheckpointGateVisual();
     }
 
     if (this.socketService.isConnected()) {
@@ -1851,6 +2299,7 @@ export class GameEngine {
     this.driftRingManager.dispose();
     this.trafficManager.dispose();
     this.socketService.dispose();
+    this.disposeCheckpointGate();
     this.carCtrl.dispose();
     this.world.dispose();
     this.sound.dispose();

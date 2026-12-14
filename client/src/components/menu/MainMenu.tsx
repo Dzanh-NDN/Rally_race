@@ -17,8 +17,12 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  clampRaceLaps,
+  DEFAULT_RACE_LAPS,
   LobbyRoomSummary,
   MAP_CATALOG,
+  MAX_RACE_LAPS,
+  MIN_RACE_LAPS,
   MapId,
   RoomAction,
   RoomMode,
@@ -67,6 +71,7 @@ export interface MainMenuProps {
     roomId: string;
     mode: RoomMode;
     mapId?: MapId;
+    totalLaps?: number;
   }) => void;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
@@ -90,6 +95,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [actionType, setActionType] = useState<RoomAction>('join');
   const [selectedMode, setSelectedMode] = useState<RoomMode>('FREE_ROAM');
   const [selectedMapId, setSelectedMapId] = useState<MapId>('mountain');
+  const [totalLapsInput, setTotalLapsInput] = useState<string>(String(DEFAULT_RACE_LAPS));
   const [rooms, setRooms] = useState<LobbyRoomSummary[]>([]);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [localError, setLocalError] = useState<string>('');
@@ -104,7 +110,40 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   }, [errorMessage]);
 
   useEffect(() => {
-    if (!isOpen || actionType !== 'create') return;
+    const unsubscribe = subscribeLobbyRooms((nextRooms) => {
+      setRooms(nextRooms);
+      setIsRefreshing(false);
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    requestLobbyRooms();
+    const timer = window.setTimeout(() => {
+      if (nameInputRef.current && document.activeElement !== nameInputRef.current) {
+        nameInputRef.current.focus();
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  const isCreate = actionType === 'create';
+  const selectedMapIndex = Math.max(
+    0,
+    MAP_CATALOG.findIndex((m) => m.id === selectedMapId)
+  );
+
+  useEffect(() => {
+    if (!isOpen || !isCreate) return;
     const cardEl = mapCardRefs.current[selectedMapId];
     if (cardEl) {
       cardEl.scrollIntoView({
@@ -113,57 +152,16 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         block: 'nearest',
       });
     }
-  }, [selectedMapId, isOpen, actionType]);
-
-  useEffect(() => {
-    if (!isOpen || actionType !== 'create') return;
-    const viewport = mapViewportRef.current;
-    if (!viewport) return;
-
-    const onWheel = (e: WheelEvent) => {
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-        viewport.scrollLeft += e.deltaY;
-        e.preventDefault();
-      }
-    };
-
-    viewport.addEventListener('wheel', onWheel, { passive: false });
-    return () => viewport.removeEventListener('wheel', onWheel);
-  }, [isOpen, actionType]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const unsubscribe = subscribeLobbyRooms((nextRooms) => {
-      setRooms(nextRooms);
-      setIsRefreshing(false);
-    });
-    requestLobbyRooms();
-
-    const focusTimer = window.setTimeout(() => nameInputRef.current?.focus(), 40);
-
-    return () => {
-      unsubscribe();
-      window.clearTimeout(focusTimer);
-      if (refreshTimerRef.current) {
-        window.clearTimeout(refreshTimerRef.current);
-        refreshTimerRef.current = null;
-      }
-    };
-  }, [isOpen]);
+  }, [isOpen, isCreate, selectedMapId]);
 
   if (!isOpen) return null;
 
-  const isCreate = actionType === 'create';
   const displayedError = localError || errorMessage;
-  const selectedMapIndex = Math.max(
-    0,
-    MAP_CATALOG.findIndex((m) => m.id === selectedMapId)
-  );
 
   const handleStepMap = (delta: -1 | 1) => {
-    const nextIndex = (selectedMapIndex + delta + MAP_CATALOG.length) % MAP_CATALOG.length;
-    setSelectedMapId(MAP_CATALOG[nextIndex].id);
+    const len = MAP_CATALOG.length;
+    const nextIdx = (selectedMapIndex + delta + len) % len;
+    setSelectedMapId(MAP_CATALOG[nextIdx].id);
   };
 
   const preparePlayerName = (): string => {
@@ -173,15 +171,18 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     return finalName;
   };
 
-  const handleActionChange = (next: RoomAction) => {
-    setActionType(next);
+  const handleActionChange = (nextAction: RoomAction) => {
+    setActionType(nextAction);
     setLocalError('');
+    if (nextAction === 'join') {
+      requestLobbyRooms();
+    }
   };
 
   const handleRefreshRooms = () => {
     setIsRefreshing(true);
     requestLobbyRooms();
-    if (refreshTimerRef.current) {
+    if (refreshTimerRef.current !== null) {
       window.clearTimeout(refreshTimerRef.current);
     }
     refreshTimerRef.current = window.setTimeout(() => {
@@ -213,6 +214,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     const finalName = preparePlayerName();
     const finalRoom = sanitizeRoomId(createRoomId);
     setCreateRoomId(finalRoom);
+    const resolvedLaps = clampRaceLaps(
+      totalLapsInput === '' ? DEFAULT_RACE_LAPS : totalLapsInput,
+      DEFAULT_RACE_LAPS
+    );
+    setTotalLapsInput(String(resolvedLaps));
 
     onSubmit({
       action: 'create',
@@ -220,6 +226,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       roomId: finalRoom,
       mode: selectedMode,
       mapId: selectedMapId,
+      totalLaps: selectedMode === 'RACE' ? resolvedLaps : undefined,
     });
   };
 
@@ -349,6 +356,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         </div>
                         <div className="room-card-meta">
                           <span className="room-meta-chip mode">{modeLabel}</span>
+                          {room.mode === 'RACE' && (
+                            <span className="room-meta-chip tabular-nums">
+                              {clampRaceLaps(room.totalLaps, DEFAULT_RACE_LAPS)} vòng
+                            </span>
+                          )}
                           <span className="room-meta-chip">
                             <MapPin size={11} />
                             <span>{getMapLabel(room.mapId)}</span>
@@ -511,6 +523,44 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 </label>
               </div>
             </div>
+
+            {selectedMode === 'RACE' && (
+              <div className="login-field race-laps-field">
+                <div className="race-laps-row">
+                  <div>
+                    <label htmlFor="race-total-laps">Số vòng đua (Laps)</label>
+                    <span className="field-hint">
+                      Giới hạn từ {MIN_RACE_LAPS} đến {MAX_RACE_LAPS} vòng (mặc định {DEFAULT_RACE_LAPS}).
+                    </span>
+                  </div>
+                  <input
+                    id="race-total-laps"
+                    type="number"
+                    className="race-laps-input tabular-nums"
+                    min={MIN_RACE_LAPS}
+                    max={MAX_RACE_LAPS}
+                    step={1}
+                    value={totalLapsInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '') {
+                        setTotalLapsInput('');
+                        return;
+                      }
+                      const parsed = Math.round(Number(val));
+                      if (Number.isFinite(parsed)) {
+                        setTotalLapsInput(String(clampRaceLaps(parsed, DEFAULT_RACE_LAPS)));
+                      }
+                    }}
+                    onBlur={() => {
+                      setTotalLapsInput((prev) =>
+                        String(clampRaceLaps(prev === '' ? DEFAULT_RACE_LAPS : prev, DEFAULT_RACE_LAPS))
+                      );
+                    }}
+                  />
+                </div>
+              </div>
+            )}
 
             <button type="submit" className="login-submit-btn" disabled={isLoading}>
               {isLoading ? 'ĐANG TẠO PHÒNG...' : 'TẠO PHÒNG & VÀO'}

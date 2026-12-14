@@ -16,6 +16,18 @@ export type MapId =
   | 'night_city'
   | 'endless_highway';
 
+export const MIN_RACE_LAPS = 1;
+export const MAX_RACE_LAPS = 20;
+export const DEFAULT_RACE_LAPS = 3;
+export const RACE_CHECKPOINT_COUNT = 4;
+export const RACE_FINISH_COUNTDOWN_SECONDS = 30;
+
+export function clampRaceLaps(raw: unknown, fallback = DEFAULT_RACE_LAPS): number {
+  const num = Math.round(Number(raw));
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(MAX_RACE_LAPS, Math.max(MIN_RACE_LAPS, num));
+}
+
 export type TrafficNpcTuple = [
   number,
   number,
@@ -185,6 +197,12 @@ export interface PlayerState {
   speed: number;
   steer?: number;
   progress?: number;
+  currentLap?: number;
+  completedLaps?: number;
+  currentCheckpoint?: number;
+  distToNextCheckpoint?: number;
+  bestLapMs?: number | null;
+  lapTimesMs?: number[];
   finished?: boolean;
   finishTimeMs?: number | null;
   finishOrder?: number | null;
@@ -196,9 +214,13 @@ export interface PlayerState {
 
 /**
  * Gói tin nén Client -> Server:
- * [x, y, z, qx, qy, qz, qw, gear, speed, steer, progress, driftScore, driftRings]
+ * [x, y, z, qx, qy, qz, qw, gear, speed, steer, progress, driftScore, driftRings, currentLap, currentCheckpoint, distToNextCheckpoint, bestLapMs]
  */
 export type CompactPlayerMoveTuple = [
+  number,
+  number,
+  number,
+  number,
   number,
   number,
   number,
@@ -216,10 +238,14 @@ export type CompactPlayerMoveTuple = [
 
 /**
  * Gói tin nén Server -> Client:
- * [id, x, y, z, qx, qy, qz, qw, gear, speed, steer, progress, driftScore, driftRings]
+ * [id, x, y, z, qx, qy, qz, qw, gear, speed, steer, progress, driftScore, driftRings, currentLap, currentCheckpoint, distToNextCheckpoint, bestLapMs]
  */
 export type CompactPlayerMovedTuple = [
   string,
+  number,
+  number,
+  number,
+  number,
   number,
   number,
   number,
@@ -239,6 +265,7 @@ export interface RoomInfo {
   roomId: string;
   mode: RoomMode;
   mapId: MapId;
+  totalLaps: number;
   status: RoomStatus;
   hostId: string;
   myId: string;
@@ -250,6 +277,7 @@ export interface LobbyRoomSummary {
   hostName: string;
   mode: RoomMode;
   mapId: MapId;
+  totalLaps: number;
   playerCount: number;
   maxPlayers: number;
   status: LobbyRoomStatus;
@@ -272,6 +300,12 @@ export interface TelemetryData {
   driftRings: number;
   headlightsOn: boolean;
   hornActive: boolean;
+  currentLap: number;
+  totalLaps: number;
+  currentCheckpoint: number;
+  totalCheckpoints: number;
+  currentLapTimeMs: number;
+  bestLapMs: number | null;
 }
 
 export interface DriftNotice {
@@ -310,6 +344,17 @@ export interface LeaderboardEntry {
   isMe: boolean;
   speedKmh: number;
   progress: number;
+  currentLap?: number;
+  completedLaps?: number;
+  totalLaps?: number;
+  currentCheckpoint?: number;
+  totalCheckpoints?: number;
+  distToNextCheckpoint?: number;
+  bestLapMs?: number | null;
+  lapTimesMs?: number[];
+  isFastestLap?: boolean;
+  fiaPoints?: number;
+  fastestLapBonus?: number;
   finished: boolean;
   finishTimeMs?: number | null;
   statusText?: string | null;
@@ -342,6 +387,13 @@ export interface RaceEndedResultItem {
   isHost: boolean;
   speedKmh: number;
   progress: number;
+  completedLaps: number;
+  totalLaps: number;
+  bestLapMs: number | null;
+  lapTimesMs: number[];
+  isFastestLap: boolean;
+  fiaPoints: number;
+  fastestLapBonus: number;
   finished: boolean;
   finishTimeMs: number | null;
   statusText: string | null;
@@ -355,6 +407,9 @@ export interface RaceEndedResultItem {
 export interface RaceEndedPayload {
   roomId: string;
   mapId?: MapId;
+  totalLaps?: number;
+  fastestLapPlayerId?: string | null;
+  fastestLapMs?: number | null;
   reason: RaceEndReason;
   results: RaceEndedResultItem[];
 }
@@ -365,6 +420,7 @@ export interface JoinRoomPayload {
   roomId: string;
   mode: RoomMode;
   mapId?: MapId;
+  totalLaps?: number;
   carConfig: CarTuningConfig;
 }
 

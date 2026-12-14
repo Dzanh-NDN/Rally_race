@@ -1,0 +1,207 @@
+/* Race Laps Config, Lobby Display, In-Game Lap HUD & FIA Result Styles */
+.race-laps-field {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 183, 77, 0.08);
+  border: 1px solid rgba(255, 183, 77, 0.3);
+}
+
+.race-laps-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.race-laps-row label {
+  margin-bottom: 2px;
+}
+
+.race-laps-row .field-hint {
+  margin-top: 0;
+}
+
+.race-laps-input {
+  width: 84px;
+  flex-shrink: 0;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1.5px solid rgba(255, 183, 77, 0.55);
+  background: rgba(12, 9, 7, 0.88);
+  color: #ffcc80;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.race-laps-input:focus {
+  border-color: #ffb74d;
+  box-shadow: 0 0 0 3px rgba(255, 183, 77, 0.2);
+}
+
+.lobby-race-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 11px;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  background: rgba(255, 183, 77, 0.1);
+  border: 1px solid rgba(255, 183, 77, 0.32);
+  font-size: 12px;
+  color: #e0d4c8;
+}
+
+.lobby-race-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #ffcc80;
+}
+
+.lobby-race-meta-item strong {
+  color: #fff;
+  font-weight: 800;
+}
+
+.lobby-race-meta-fia {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffe0b2;
+}
+
+.race-hud-right-stack {
+  position: fixed;
+  top: 64px;
+  right: 16px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.race-hud-right-stack .drift-hud-card {
+  position: static;
+  top: auto;
+  right: auto;
+  min-width: 212px;
+}
+
+.race-lap-hud-card {
+  min-width: 212px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  background: rgba(20, 14, 11, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.44);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  color: #f5efe8;
+}
+
+.race-lap-hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.race-lap-hud-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  color: #7dd3fc;
+}
+
+.race-cp-badge {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #bae6fd;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.race-lap-hud-times {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.race-lap-time-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+}
+
+.race-lap-time-tag {
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #bcaaa4;
+}
+
+.race-lap-time-val {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: #f5efe8;
+}
+
+.race-lap-time-val.best {
+  color: #c084fc;
+}
+
+.race-fl-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(168, 85, 247, 0.24);
+  border: 1px solid rgba(192, 132, 252, 0.7);
+  color: #e9d5ff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.race-bestlap-val {
+  font-weight: 700;
+  color: #e0f2f1;
+}
+
+.race-bestlap-val.fastest {
+  color: #d8b4fe;
+  font-weight: 800;
+}
+
+.race-fl-bonus {
+  color: #c084fc;
+  font-weight: 700;
+}
+
+.race-dnf-stack {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.race-dnf-laps {
+  font-size: 11px;
+  color: #bcaaa4;
+}

@@ -3,6 +3,7 @@ import {
   CarTuningConfig,
   LeaderboardEntry,
   PlayerState,
+  RACE_CHECKPOINT_COUNT,
   RoomMode,
   SpectateTarget,
 } from '../types/game.types';
@@ -33,6 +34,13 @@ export interface LocalLeaderboardSnapshot {
   speedKmh: number;
   lapActive: boolean;
   progress: number;
+  totalLaps: number;
+  currentLap: number;
+  completedLaps: number;
+  currentCheckpoint: number;
+  totalCheckpoints: number;
+  distToNextCheckpoint: number;
+  bestLapMs: number | null;
   finished: boolean;
   finishTimeMs: number | null;
   driftScore: number;
@@ -58,6 +66,35 @@ function applyCarAppearance(
   };
   applyCarMorph(meshParts, merged);
   applyHeadlightState(meshParts, headlightsOn, isNight, false, Boolean(merged.fogLights));
+}
+
+function compareRaceRankEntries(a: LeaderboardEntry, b: LeaderboardEntry): number {
+  if (a.finished !== b.finished) return a.finished ? -1 : 1;
+  if (a.finished && b.finished) {
+    const ta = a.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
+    const tb = b.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
+    if (ta !== tb) return ta - tb;
+  }
+  const lapsA = a.completedLaps ?? 0;
+  const lapsB = b.completedLaps ?? 0;
+  if (lapsB !== lapsA) return lapsB - lapsA;
+
+  const cpA = a.currentCheckpoint ?? 0;
+  const cpB = b.currentCheckpoint ?? 0;
+  if (cpB !== cpA) return cpB - cpA;
+
+  const distA =
+    typeof a.distToNextCheckpoint === 'number' && Number.isFinite(a.distToNextCheckpoint)
+      ? a.distToNextCheckpoint
+      : 999999;
+  const distB =
+    typeof b.distToNextCheckpoint === 'number' && Number.isFinite(b.distToNextCheckpoint)
+      ? b.distToNextCheckpoint
+      : 999999;
+  if (Math.abs(distA - distB) > 0.05) return distA - distB;
+
+  if (Math.abs(b.progress - a.progress) > 0.0001) return b.progress - a.progress;
+  return b.speedKmh - a.speedKmh;
 }
 
 export class RemotePlayerManager {
@@ -103,11 +140,13 @@ export class RemotePlayerManager {
       player.headlightsOn !== false,
       getCarLightingProfile(this.world).isNight
     );
-
     const nameplate = createNameplate(player.name || 'Racer');
     meshParts.car.add(nameplate);
-    meshParts.car.visible = !player.finished;
 
+    const isFinished = Boolean(player.finished);
+    meshParts.car.visible = !isFinished;
+
+    const initialSteer = THREE.MathUtils.clamp(Number(player.steer) || 0, -0.8, 0.8);
     const entry: StandaloneRemoteCar = {
       id: player.id,
       name: player.name || 'Racer',
@@ -117,19 +156,19 @@ export class RemotePlayerManager {
       nameplate,
       targetPos: new THREE.Vector3(),
       targetQuat: new THREE.Quaternion(),
-      speed: player.speed || 0,
-      targetSteer: player.steer || 0,
-      currentSteer: player.steer || 0,
+      speed: 0,
+      targetSteer: initialSteer,
+      currentSteer: initialSteer,
       progress: player.progress || 0,
-      finished: Boolean(player.finished),
+      finished: isFinished,
       finishTimeMs: typeof player.finishTimeMs === 'number' ? player.finishTimeMs : null,
     };
 
-    this.scene.add(meshParts.car);
-    this.standaloneCars.set(player.id, entry);
     this.applyTransform(player.id, player);
     meshParts.car.position.copy(entry.targetPos);
     meshParts.car.quaternion.copy(entry.targetQuat);
+    this.scene.add(meshParts.car);
+    this.standaloneCars.set(player.id, entry);
   }
 
   public removePlayer(playerId: string): void {
@@ -255,7 +294,18 @@ export class RemotePlayerManager {
     const isRace = mode === 'RACE';
     return Object.values(playersMap)
       .filter((p) => p.id !== myId && (!isRace || !p.finished))
-      .sort((a, b) => (b.progress || 0) - (a.progress || 0))
+      .sort((a, b) => {
+        const lapsA = a.completedLaps ?? Math.max(0, (a.currentLap ?? 1) - 1);
+        const lapsB = b.completedLaps ?? Math.max(0, (b.currentLap ?? 1) - 1);
+        if (lapsB !== lapsA) return lapsB - lapsA;
+        const cpA = a.currentCheckpoint ?? 0;
+        const cpB = b.currentCheckpoint ?? 0;
+        if (cpB !== cpA) return cpB - cpA;
+        const da = typeof a.distToNextCheckpoint === 'number' ? a.distToNextCheckpoint : 999999;
+        const db = typeof b.distToNextCheckpoint === 'number' ? b.distToNextCheckpoint : 999999;
+        if (Math.abs(da - db) > 0.05) return da - db;
+        return (b.progress || 0) - (a.progress || 0);
+      })
       .map((p) => p.id);
   }
 
@@ -270,18 +320,43 @@ export class RemotePlayerManager {
     const playersMap = this.socketService.getRoomPlayersSnapshot();
     const myId = this.socketService.getMyPlayerId();
     const hostId = this.socketService.getRoomHostId();
+    const totalLaps = Math.max(1, local.totalLaps || this.socketService.getRoomTotalLaps() || 3);
+    const totalCheckpoints = local.totalCheckpoints || RACE_CHECKPOINT_COUNT;
     const isRace = mode === 'RACE';
     const entries: LeaderboardEntry[] = [];
     const targets: SpectateTarget[] = [];
 
     Object.values(playersMap).forEach((p) => {
       const isMe = p.id === myId;
+      const finished = isMe ? local.finished : Boolean(p.finished);
+      const currentLap = isMe ? local.currentLap : Math.max(1, p.currentLap || 1);
+      const completedLaps = isMe
+        ? local.completedLaps
+        : finished
+          ? totalLaps
+          : Math.max(0, p.completedLaps ?? currentLap - 1);
+      const currentCheckpoint = isMe
+        ? local.currentCheckpoint
+        : finished
+          ? totalCheckpoints
+          : Math.max(0, p.currentCheckpoint ?? 0);
+      const distToNextCheckpoint = isMe
+        ? local.distToNextCheckpoint
+        : finished
+          ? 0
+          : typeof p.distToNextCheckpoint === 'number'
+            ? p.distToNextCheckpoint
+            : 999999;
+      const bestLapMs = isMe
+        ? local.bestLapMs
+        : typeof p.bestLapMs === 'number' && p.bestLapMs > 0
+          ? p.bestLapMs
+          : null;
       const progress = isMe
         ? local.lapActive
           ? Math.min(1, Math.max(0, local.progress))
           : 0
         : Math.min(1, Math.max(0, p.progress || 0));
-      const finished = isMe ? local.finished : Boolean(p.finished);
       const finishTimeMs = isMe
         ? local.finishTimeMs
         : typeof p.finishTimeMs === 'number'
@@ -300,11 +375,18 @@ export class RemotePlayerManager {
       entries.push({
         id: p.id,
         name: p.name || 'Racer',
-        color: p.carConfig?.color || '#d62828',
+        color: p.carConfig?.primaryColor || p.carConfig?.color || '#d62828',
         isHost: p.id === hostId,
         isMe,
         speedKmh,
         progress,
+        currentLap,
+        completedLaps,
+        totalLaps,
+        currentCheckpoint,
+        totalCheckpoints,
+        distToNextCheckpoint,
+        bestLapMs,
         finished,
         finishTimeMs,
         statusText: null,
@@ -317,22 +399,17 @@ export class RemotePlayerManager {
         targets.push({
           id: p.id,
           name: p.name || 'Racer',
-          color: p.carConfig?.color || '#d62828',
+          color: p.carConfig?.primaryColor || p.carConfig?.color || '#d62828',
           speedKmh,
         });
       }
     });
 
-    entries.sort((a, b) => {
-      if (a.finished !== b.finished) return a.finished ? -1 : 1;
-      if (a.finished && b.finished) {
-        const ta = a.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
-        const tb = b.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
-        if (ta !== tb) return ta - tb;
-      }
-      if (Math.abs(b.progress - a.progress) > 0.0001) return b.progress - a.progress;
-      return b.speedKmh - a.speedKmh;
-    });
+    if (isRace) {
+      entries.sort(compareRaceRankEntries);
+    } else {
+      entries.sort((a, b) => b.speedKmh - a.speedKmh);
+    }
 
     entries.forEach((e, idx) => {
       e.rank = idx + 1;

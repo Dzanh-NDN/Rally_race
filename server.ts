@@ -26,16 +26,28 @@ const DEFAULT_MAP_ID: MapId = 'mountain';
 const ADMIN_KEY = process.env.ADMIN_KEY || 'rallyadmin2026';
 const ADMIN_MAX_FAILED_ATTEMPTS = 5;
 const ADMIN_LOCK_MS = 30_000;
-const RACE_FINISH_COUNTDOWN_SEC = 20;
-// Chống nhận diện cán đích nhầm lúc xuất phát
+const RACE_FINISH_COUNTDOWN_SEC = 30;
+const DEFAULT_TOTAL_LAPS = 3;
+const MIN_TOTAL_LAPS = 1;
+const MAX_TOTAL_LAPS = 20;
+const CHECKPOINT_COUNT = 4;
+// Chống nhận diện cán đích / qua vòng nhầm hoặc gian lận
 const MIN_FINISH_ELAPSED_MS = 3000;
-const CHECKPOINT_PROGRESS_THRESHOLDS = [0.25, 0.5, 0.75];
-const MIN_CHECKPOINTS_BEFORE_FINISH = 1;
+const MIN_LAP_ELAPSED_MS = 2000;
 const MAX_UNFINISHED_PROGRESS = 0.999;
 const DRIFT_RING_POINTS = 500;
 const MAX_DRIFT_RINGS = 32;
 const MAX_HIGHWAY_NEAR_MISS_SCORE = 100_000;
 const TRAFFIC_TICK_MS = 50; // 20Hz
+
+const FIA_POINTS_BY_RANK: Record<number, number> = {
+  1: 25,
+  2: 18,
+  3: 15,
+  4: 12,
+  5: 10,
+};
+const FASTEST_LAP_BONUS_POINTS = 2;
 
 interface ServerPlayerData {
   id: string;
@@ -53,6 +65,13 @@ interface ServerPlayerData {
   speed: number;
   steer: number;
   progress: number;
+  currentLap: number;
+  completedLaps: number;
+  currentCheckpoint: number;
+  distToNextCheckpoint: number;
+  lapTimesMs: number[];
+  bestLapMs: number | null;
+  currentLapStartAtMs: number | null;
   finished: boolean;
   finishTimeMs: number | null;
   checkpointsPassed: number;
@@ -66,6 +85,7 @@ interface RoomState {
   id: string;
   mode: 'FREE_ROAM' | 'RACE';
   mapId: MapId;
+  totalLaps: number;
   status: 'FREE_ROAM' | 'WAITING' | 'RACING' | 'FINISHED';
   hostId: string;
   players: Map<string, ServerPlayerData>;
@@ -83,6 +103,7 @@ interface LobbyRoomSummary {
   hostName: string;
   mode: 'FREE_ROAM' | 'RACE';
   mapId: MapId;
+  totalLaps: number;
   playerCount: number;
   maxPlayers: number;
   status: 'WAITING' | 'RACING';
@@ -95,6 +116,13 @@ interface RaceEndedResultItem {
   isHost: boolean;
   speedKmh: number;
   progress: number;
+  completedLaps: number;
+  totalLaps: number;
+  bestLapMs: number | null;
+  lapTimesMs: number[];
+  isFastestLap: boolean;
+  fiaPoints: number;
+  fastestLapBonus: number;
   finished: boolean;
   finishTimeMs: number | null;
   statusText: string | null;
@@ -106,7 +134,6 @@ interface RaceEndedResultItem {
 }
 
 function isAdminKeyValid(candidate: string): boolean {
-  // So sánh băng hash + timingSafeEqual để tránh lộ độ dài / timing attack
   const a = crypto.createHash('sha256').update(candidate).digest();
   const b = crypto.createHash('sha256').update(ADMIN_KEY).digest();
   return crypto.timingSafeEqual(a, b);
@@ -143,6 +170,12 @@ function sanitizeMapId(rawMap: unknown): MapId {
     return cleaned as MapId;
   }
   return DEFAULT_MAP_ID;
+}
+
+function sanitizeTotalLaps(rawLaps: unknown, fallback = DEFAULT_TOTAL_LAPS): number {
+  const num = Math.round(Number(rawLaps));
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(MAX_TOTAL_LAPS, Math.max(MIN_TOTAL_LAPS, num));
 }
 
 function clamp01(val: unknown, fallback = 0.5): number {
@@ -313,6 +346,7 @@ function getRoomsList(): LobbyRoomSummary[] {
       hostName: hostPlayer?.name || firstPlayer?.name || 'Chủ phòng',
       mode: room.mode,
       mapId: room.mapId,
+      totalLaps: room.totalLaps,
       playerCount: room.players.size,
       maxPlayers: MAX_PLAYERS_PER_ROOM,
       status: room.status === 'RACING' || room.status === 'FINISHED' ? 'RACING' : 'WAITING',
@@ -359,8 +393,14 @@ function sanitizeDriftRings(rawRings: unknown, fallbackScore: number, mapId?: Ma
   return Math.min(maxCount, Math.max(0, Math.floor(fallbackScore / DRIFT_RING_POINTS)));
 }
 
-function buildRaceResults(room: RoomState): RaceEndedResultItem[] {
-  const entries: RaceEndedResultItem[] = Array.from(room.players.values()).map((p) => {
+function buildRaceResults(room: RoomState): {
+  results: RaceEndedResultItem[];
+  fastestLapPlayerId: string | null;
+  fastestLapMs: number | null;
+} {
+  const totalLaps = room.totalLaps;
+
+  const playersWithDist = Array.from(room.players.values()).map((p) => {
     const rawColor = p.carConfig?.primaryColor ?? p.carConfig?.color;
     const color = typeof rawColor === 'string' && rawColor ? rawColor : '#d62828';
     const finished = Boolean(p.finished);
@@ -372,43 +412,100 @@ function buildRaceResults(room: RoomState): RaceEndedResultItem[] {
     const timeScore =
       finishTimeSec !== null ? Math.max(500, Math.round(10000 - finishTimeSec * 50)) : 0;
     const totalScore = timeScore + driftScore;
+    const completedLaps = finished ? totalLaps : Math.max(0, p.completedLaps);
+    const bestLapMs =
+      typeof p.bestLapMs === 'number' && Number.isFinite(p.bestLapMs) && p.bestLapMs > 0
+        ? Math.round(p.bestLapMs)
+        : null;
 
     return {
-      id: p.id,
-      name: p.name,
-      color,
-      isHost: p.id === room.hostId,
-      speedKmh: Math.abs(Math.round((p.speed || 0) * 3.6)),
-      progress: finished ? 1 : Math.min(1, Math.max(0, Number(p.progress) || 0)),
-      finished,
-      finishTimeMs,
-      statusText: finished ? null : 'Chưa xong',
-      driftScore,
-      driftRings,
-      timeScore,
-      totalScore,
-      rank: 0,
+      player: p,
+      item: {
+        id: p.id,
+        name: p.name,
+        color,
+        isHost: p.id === room.hostId,
+        speedKmh: Math.abs(Math.round((p.speed || 0) * 3.6)),
+        progress: finished ? 1 : Math.min(1, Math.max(0, Number(p.progress) || 0)),
+        completedLaps,
+        totalLaps,
+        bestLapMs,
+        lapTimesMs: [...p.lapTimesMs],
+        isFastestLap: false as boolean,
+        fiaPoints: 0,
+        fastestLapBonus: 0,
+        finished,
+        finishTimeMs,
+        statusText: finished ? null : 'DNF',
+        driftScore,
+        driftRings,
+        timeScore,
+        totalScore,
+        rank: 0,
+      } satisfies RaceEndedResultItem,
     };
   });
 
-  // Xếp hạng theo Tổng điểm từ cao xuống thấp (bất kể ai cán đích trước)
-  entries.sort((a, b) => {
-    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
-    if (a.finished !== b.finished) return a.finished ? -1 : 1;
-    if (a.finished && b.finished) {
-      const ta = a.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
-      const tb = b.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
+  // Xếp hạng chuẩn luật đua xe:
+  // 1. Tay đua đã về đích xếp trước, theo Tổng thời gian tăng dần
+  // 2. Tay đua chưa về đích (DNF) xếp theo: Số vòng hoàn thành -> Số checkpoint đã qua -> Khoảng cách ngắn nhất tới checkpoint kế tiếp
+  playersWithDist.sort((a, b) => {
+    const ea = a.item;
+    const eb = b.item;
+    if (ea.finished !== eb.finished) return ea.finished ? -1 : 1;
+    if (ea.finished && eb.finished) {
+      const ta = ea.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
+      const tb = eb.finishTimeMs ?? Number.MAX_SAFE_INTEGER;
       if (ta !== tb) return ta - tb;
     }
-    if (Math.abs(b.progress - a.progress) > 0.0001) return b.progress - a.progress;
-    return b.speedKmh - a.speedKmh;
+    if (eb.completedLaps !== ea.completedLaps) {
+      return eb.completedLaps - ea.completedLaps;
+    }
+    if (b.player.currentCheckpoint !== a.player.currentCheckpoint) {
+      return b.player.currentCheckpoint - a.player.currentCheckpoint;
+    }
+    const da = Number.isFinite(a.player.distToNextCheckpoint)
+      ? a.player.distToNextCheckpoint
+      : 999999;
+    const db = Number.isFinite(b.player.distToNextCheckpoint)
+      ? b.player.distToNextCheckpoint
+      : 999999;
+    if (Math.abs(da - db) > 0.01) return da - db;
+    if (Math.abs(eb.progress - ea.progress) > 0.0001) return eb.progress - ea.progress;
+    return eb.speedKmh - ea.speedKmh;
   });
 
+  const entries = playersWithDist.map((x) => x.item);
   entries.forEach((entry, idx) => {
     entry.rank = idx + 1;
   });
 
-  return entries;
+  // Tìm tay đua giữ Fastest Lap toàn trận
+  let fastestLapPlayerId: string | null = null;
+  let fastestLapMs: number | null = null;
+  for (const entry of entries) {
+    if (entry.bestLapMs !== null && entry.bestLapMs > 0) {
+      if (fastestLapMs === null || entry.bestLapMs < fastestLapMs) {
+        fastestLapMs = entry.bestLapMs;
+        fastestLapPlayerId = entry.id;
+      }
+    }
+  }
+
+  for (const entry of entries) {
+    entry.isFastestLap = fastestLapPlayerId !== null && entry.id === fastestLapPlayerId;
+    if (entry.finished) {
+      const basePts = FIA_POINTS_BY_RANK[entry.rank] ?? 0;
+      const flBonus = entry.isFastestLap ? FASTEST_LAP_BONUS_POINTS : 0;
+      entry.fastestLapBonus = flBonus;
+      entry.fiaPoints = basePts + flBonus;
+    } else {
+      entry.fastestLapBonus = 0;
+      entry.fiaPoints = 0;
+    }
+  }
+
+  return { results: entries, fastestLapPlayerId, fastestLapMs };
 }
 
 function finishRace(room: RoomState, io: Server, reason: 'timeout' | 'all_finished'): void {
@@ -418,10 +515,13 @@ function finishRace(room: RoomState, io: Server, reason: 'timeout' | 'all_finish
   room.raceEndDeadlineMs = null;
   room.status = 'FINISHED';
 
-  const results = buildRaceResults(room);
+  const { results, fastestLapPlayerId, fastestLapMs } = buildRaceResults(room);
   io.to(room.id).emit('race_ended', {
     roomId: room.id,
     mapId: room.mapId,
+    totalLaps: room.totalLaps,
+    fastestLapPlayerId,
+    fastestLapMs,
     reason,
     results,
   });
@@ -524,7 +624,7 @@ async function startServer(): Promise<void> {
   app.get('/api/health', (_req, res) => {
     const roomStats: Record<
       string,
-      { players: number; mode: string; mapId: MapId; status: string }
+      { players: number; mode: string; mapId: MapId; totalLaps: number; status: string }
     > = {};
     let totalPlayers = 0;
     for (const [roomId, room] of rooms.entries()) {
@@ -532,6 +632,7 @@ async function startServer(): Promise<void> {
         players: room.players.size,
         mode: room.mode,
         mapId: room.mapId,
+        totalLaps: room.totalLaps,
         status: room.status,
       };
       totalPlayers += room.players.size;
@@ -561,7 +662,6 @@ async function startServer(): Promise<void> {
       socket.emit('rooms_list', getRoomsList());
     });
 
-    // Xác thực Admin: client gửi { password }, server trả { success } qua ack callback
     socket.on(
       'verify_admin',
       (
@@ -616,6 +716,7 @@ async function startServer(): Promise<void> {
       if (action === 'create') {
         const mode: 'FREE_ROAM' | 'RACE' = payload.mode === 'RACE' ? 'RACE' : 'FREE_ROAM';
         const mapId = sanitizeMapId(payload.mapId);
+        const totalLaps = mode === 'RACE' ? sanitizeTotalLaps(payload.totalLaps) : 1;
         if (targetRoomId && rooms.has(targetRoomId)) {
           socket.emit('join_error', {
             message: `Mã phòng "${targetRoomId}" đã tồn tại. Vui lòng chọn mã khác hoặc để trống để tự tạo.`,
@@ -629,6 +730,7 @@ async function startServer(): Promise<void> {
           id: targetRoomId,
           mode,
           mapId,
+          totalLaps,
           status: mode === 'RACE' ? 'WAITING' : 'FREE_ROAM',
           hostId: socket.id,
           players: new Map(),
@@ -671,6 +773,7 @@ async function startServer(): Promise<void> {
               id: newId,
               mode: 'FREE_ROAM',
               mapId: fallbackMapId,
+              totalLaps: 1,
               status: 'FREE_ROAM',
               hostId: socket.id,
               players: new Map(),
@@ -706,6 +809,13 @@ async function startServer(): Promise<void> {
         speed: 0,
         steer: 0,
         progress: 0,
+        currentLap: 1,
+        completedLaps: 0,
+        currentCheckpoint: 0,
+        distToNextCheckpoint: 999999,
+        lapTimesMs: [],
+        bestLapMs: null,
+        currentLapStartAtMs: null,
         finished: false,
         finishTimeMs: null,
         checkpointsPassed: 0,
@@ -723,6 +833,7 @@ async function startServer(): Promise<void> {
         roomId: room.id,
         mode: room.mode,
         mapId: room.mapId,
+        totalLaps: room.totalLaps,
         status: room.status,
         hostId: room.hostId,
         playerId: socket.id,
@@ -766,6 +877,13 @@ async function startServer(): Promise<void> {
         player.y = spawn.y;
         player.z = spawn.z;
         player.progress = 0;
+        player.currentLap = 1;
+        player.completedLaps = 0;
+        player.currentCheckpoint = 0;
+        player.distToNextCheckpoint = 999999;
+        player.lapTimesMs = [];
+        player.bestLapMs = null;
+        player.currentLapStartAtMs = room.raceStartAtMs;
         player.finished = false;
         player.finishTimeMs = null;
         player.checkpointsPassed = 0;
@@ -778,6 +896,7 @@ async function startServer(): Promise<void> {
       io.to(roomId).emit('race_starting', {
         roomId,
         mapId: room.mapId,
+        totalLaps: room.totalLaps,
         slots,
         countdownSec: 3,
         startAtMs: room.raceStartAtMs,
@@ -817,6 +936,13 @@ async function startServer(): Promise<void> {
         player.speed = 0;
         player.steer = 0;
         player.progress = 0;
+        player.currentLap = 1;
+        player.completedLaps = 0;
+        player.currentCheckpoint = 0;
+        player.distToNextCheckpoint = 999999;
+        player.lapTimesMs = [];
+        player.bestLapMs = null;
+        player.currentLapStartAtMs = null;
         player.finished = false;
         player.finishTimeMs = null;
         player.checkpointsPassed = 0;
@@ -828,6 +954,7 @@ async function startServer(): Promise<void> {
         roomId: room.id,
         mode: room.mode,
         mapId: room.mapId,
+        totalLaps: room.totalLaps,
         status: room.status,
         hostId: room.hostId,
         players: Object.fromEntries(room.players.entries()),
@@ -840,6 +967,86 @@ async function startServer(): Promise<void> {
       leaveCurrentRoom(socket, io);
     });
 
+    // Xác thực qua Checkpoint tuần tự trong vòng chạy (Anti-Cheat)
+    socket.on('checkpoint_passed', (data: Record<string, unknown> | undefined) => {
+      const roomId = socket.data.roomId as string | undefined;
+      if (!roomId || !data || typeof data !== 'object') return;
+      const room = rooms.get(roomId);
+      if (!room || room.mode !== 'RACE' || room.status !== 'RACING' || room.raceEnded) return;
+      const player = room.players.get(socket.id);
+      if (!player || player.finished) return;
+
+      const nowMs = Date.now();
+      if (room.raceStartAtMs === null || nowMs < room.raceStartAtMs) return;
+
+      const lap = Math.round(Number(data.lap));
+      const cpIdx = Math.round(Number(data.checkpointIndex));
+      if (lap !== player.currentLap) return;
+      if (cpIdx !== player.currentCheckpoint || cpIdx < 0 || cpIdx >= CHECKPOINT_COUNT) return;
+
+      player.currentCheckpoint = cpIdx + 1;
+      player.checkpointsPassed += 1;
+      if (typeof data.distToNextCheckpoint === 'number' && Number.isFinite(data.distToNextCheckpoint)) {
+        player.distToNextCheckpoint = Math.max(0, round2(data.distToNextCheckpoint));
+      }
+
+      socket.to(roomId).emit('player_checkpoint', {
+        id: socket.id,
+        currentLap: player.currentLap,
+        currentCheckpoint: player.currentCheckpoint,
+        distToNextCheckpoint: player.distToNextCheckpoint,
+      });
+    });
+
+    // Hoàn thành một vòng trung gian (lap < totalLaps) và chuyển sang vòng mới
+    socket.on('lap_completed', (data: Record<string, unknown> | undefined) => {
+      const roomId = socket.data.roomId as string | undefined;
+      if (!roomId || !data || typeof data !== 'object') return;
+      const room = rooms.get(roomId);
+      if (!room || room.mode !== 'RACE' || room.status !== 'RACING' || room.raceEnded) return;
+      const player = room.players.get(socket.id);
+      if (!player || player.finished) return;
+
+      const nowMs = Date.now();
+      if (room.raceStartAtMs === null || nowMs < room.raceStartAtMs) return;
+
+      const lap = Math.round(Number(data.lap));
+      if (lap !== player.currentLap || player.currentLap >= room.totalLaps) return;
+      if (player.currentCheckpoint < CHECKPOINT_COUNT) return;
+
+      const lapRefMs = player.currentLapStartAtMs ?? room.raceStartAtMs;
+      const serverLapElapsedMs = Math.max(0, nowMs - lapRefMs);
+      if (serverLapElapsedMs < MIN_LAP_ELAPSED_MS) return;
+
+      const clientLapMs =
+        typeof data.lapTimeMs === 'number' &&
+        Number.isFinite(data.lapTimeMs) &&
+        data.lapTimeMs >= MIN_LAP_ELAPSED_MS
+          ? Math.round(data.lapTimeMs)
+          : serverLapElapsedMs;
+
+      player.lapTimesMs.push(clientLapMs);
+      player.bestLapMs =
+        player.bestLapMs === null ? clientLapMs : Math.min(player.bestLapMs, clientLapMs);
+      player.completedLaps = lap;
+      player.currentLap = lap + 1;
+      player.currentCheckpoint = 0;
+      player.currentLapStartAtMs = nowMs;
+      player.progress = Math.min(
+        MAX_UNFINISHED_PROGRESS,
+        round4(player.completedLaps / room.totalLaps)
+      );
+
+      io.to(roomId).emit('player_lap_completed', {
+        id: socket.id,
+        completedLaps: player.completedLaps,
+        currentLap: player.currentLap,
+        currentCheckpoint: player.currentCheckpoint,
+        lapTimeMs: clientLapMs,
+        bestLapMs: player.bestLapMs,
+      });
+    });
+
     socket.on('player_move', (raw: unknown) => {
       const roomId = socket.data.roomId as string | undefined;
       if (!roomId || !raw) return;
@@ -850,6 +1057,7 @@ async function startServer(): Promise<void> {
       let rawProgress: unknown;
       let rawDriftScore: unknown;
       let rawDriftRings: unknown;
+      let rawDistToNextCp: unknown;
 
       if (Array.isArray(raw)) {
         if (raw.length < 9) return;
@@ -868,6 +1076,7 @@ async function startServer(): Promise<void> {
         rawProgress = raw[10];
         rawDriftScore = raw[11];
         rawDriftRings = raw[12];
+        rawDistToNextCp = raw[15];
       } else if (typeof raw === 'object') {
         const data = raw as Record<string, unknown>;
         player.x = round2(data.x);
@@ -886,13 +1095,12 @@ async function startServer(): Promise<void> {
         rawProgress = data.progress;
         rawDriftScore = data.driftScore;
         rawDriftRings = data.driftRings;
+        rawDistToNextCp = data.distToNextCheckpoint;
       } else {
         return;
       }
 
       if (room.mode === 'RACE') {
-        // Cán đích CHỈ được xác nhận qua sự kiện 'finish_race' (xem bên dưới).
-        // player_move chỉ cập nhật tiến độ, luôn bị chặn ở MAX_UNFINISHED_PROGRESS.
         if (!player.finished && room.status === 'RACING' && !room.raceEnded) {
           const raceStartAtMs = room.raceStartAtMs;
           const raceStarted = raceStartAtMs !== null && Date.now() >= raceStartAtMs;
@@ -902,11 +1110,14 @@ async function startServer(): Promise<void> {
             } else {
               const reported = Math.min(1, Math.max(0, round4(rawProgress)));
               player.progress = Math.min(reported, MAX_UNFINISHED_PROGRESS);
-              const passed = CHECKPOINT_PROGRESS_THRESHOLDS.filter(
-                (t) => player.progress >= t
-              ).length;
-              player.checkpointsPassed = Math.max(player.checkpointsPassed, passed);
             }
+          }
+          if (
+            raceStarted &&
+            typeof rawDistToNextCp === 'number' &&
+            Number.isFinite(rawDistToNextCp)
+          ) {
+            player.distToNextCheckpoint = Math.max(0, round2(rawDistToNextCp));
           }
           if (raceStarted && rawDriftScore !== undefined) {
             const nextDriftScore = sanitizeDriftScore(rawDriftScore, room.mapId);
@@ -944,16 +1155,19 @@ async function startServer(): Promise<void> {
         player.progress,
         player.driftScore,
         player.driftRings,
+        player.currentLap,
+        player.currentCheckpoint,
+        player.distToNextCheckpoint,
+        player.bestLapMs ?? -1,
       ]);
     });
 
-    // Người chơi tự báo đã cán vạch đích. Danh tính LUÔN lấy từ socket.id của người gửi.
+    // Người chơi báo đã hoàn thành đủ totalLaps. Danh tính LUÔN lấy từ socket.id.
     socket.on('finish_race', (data: Record<string, unknown> | undefined) => {
       const roomId = socket.data.roomId as string | undefined;
       if (!roomId) return;
       const room = rooms.get(roomId);
       if (!room) return;
-      // Lái tự do: bỏ qua hoàn toàn, không đánh dấu hoàn thành, không phát sự kiện nào
       if (room.mode !== 'RACE') return;
       const player = room.players.get(socket.id);
       if (!player) return;
@@ -964,21 +1178,41 @@ async function startServer(): Promise<void> {
       const raceStartAtMs = room.raceStartAtMs;
       const raceStarted = raceStartAtMs !== null && nowMs >= raceStartAtMs;
       const elapsedMs = raceStarted && raceStartAtMs !== null ? nowMs - raceStartAtMs : 0;
+
+      // Bắt buộc phải ở vòng cuối (currentLap === totalLaps) và đã qua đủ toàn bộ Checkpoint tuần tự
       const canFinish =
         raceStarted &&
         elapsedMs >= MIN_FINISH_ELAPSED_MS &&
-        player.checkpointsPassed >= MIN_CHECKPOINTS_BEFORE_FINISH;
+        player.currentLap === room.totalLaps &&
+        player.currentCheckpoint >= CHECKPOINT_COUNT;
       if (!canFinish) return;
 
       player.finished = true;
       player.progress = 1;
-      if (typeof data?.finishTimeMs === 'number' && Number.isFinite(data.finishTimeMs)) {
+      player.completedLaps = room.totalLaps;
+      player.distToNextCheckpoint = 0;
+
+      if (
+        typeof data?.finishTimeMs === 'number' &&
+        Number.isFinite(data.finishTimeMs) &&
+        data.finishTimeMs >= MIN_FINISH_ELAPSED_MS
+      ) {
         player.finishTimeMs = Math.max(0, Math.round(data.finishTimeMs));
-      } else if (typeof data?.finishTime === 'number' && Number.isFinite(data.finishTime)) {
+      } else if (
+        typeof data?.finishTime === 'number' &&
+        Number.isFinite(data.finishTime) &&
+        data.finishTime * 1000 >= MIN_FINISH_ELAPSED_MS
+      ) {
         player.finishTimeMs = Math.max(0, Math.round(data.finishTime * 1000));
       } else {
         player.finishTimeMs = Math.max(0, nowMs - (raceStartAtMs ?? nowMs));
       }
+
+      const prevSumMs = player.lapTimesMs.reduce((acc, val) => acc + val, 0);
+      const finalLapMs = Math.max(100, player.finishTimeMs - prevSumMs);
+      player.lapTimesMs.push(finalLapMs);
+      player.bestLapMs =
+        player.bestLapMs === null ? finalLapMs : Math.min(player.bestLapMs, finalLapMs);
 
       if (data?.driftScore !== undefined) {
         const reportedDrift = sanitizeDriftScore(data.driftScore, room.mapId);
@@ -995,7 +1229,6 @@ async function startServer(): Promise<void> {
         if (p.finished) rank += 1;
       }
 
-      // Broadcast cho TOÀN phòng (kể cả người gửi), kèm playerId = socket.id
       io.to(roomId).emit('player_finished', {
         id: socket.id,
         playerId: socket.id,
@@ -1003,6 +1236,10 @@ async function startServer(): Promise<void> {
         playerName: player.name,
         finishTime: player.finishTimeMs,
         finishTimeMs: player.finishTimeMs,
+        completedLaps: player.completedLaps,
+        currentLap: player.currentLap,
+        bestLapMs: player.bestLapMs,
+        lapTimesMs: [...player.lapTimesMs],
         driftScore: player.driftScore,
         driftRings: player.driftRings,
         timeScore,
@@ -1074,7 +1311,6 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Vòng lặp mô phỏng Dynamic Traffic Bubbles (20Hz) cho các phòng dùng bản đồ endless_highway
   let lastTrafficTickMs = Date.now();
   const trafficInterval = setInterval(() => {
     const nowMs = Date.now();

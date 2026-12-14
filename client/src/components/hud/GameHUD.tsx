@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Flame, LogOut, Settings, Wrench } from 'lucide-react';
+import { Flag, Flame, LogOut, Settings, Wrench } from 'lucide-react';
 import {
   ControlMode,
   DriftNotice,
@@ -32,6 +32,16 @@ export interface GameHUDProps {
   onOpenGraphicsSettings: () => void;
   onChangeGraphics: (partial: Partial<GraphicsSettings>) => void;
   onLeaveRoom: () => void;
+}
+
+function formatLapClock(ms: number | null | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '--:--.--';
+  const safeMs = Math.max(0, Math.round(ms));
+  const centis = Math.floor((safeMs % 1000) / 10);
+  const totalSeconds = Math.floor(safeMs / 1000);
+  const seconds = totalSeconds % 60;
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(centis).padStart(2, '0')}`;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
@@ -161,28 +171,60 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           )}
           {(isRaceMode || roomInfo?.mapId === 'endless_highway') && (
-            <div
-              className={`drift-hud-card ${telemetry.isDrifting ? 'drifting' : ''}`}
-              aria-live="polite"
-            >
-              <div className="drift-hud-top">
-                <span className="drift-hud-label">
-                  <Flame size={13} />
-                  <span>
-                    {roomInfo?.mapId === 'endless_highway' ? 'LẠNG LÁCH' : 'ĐIỂM DRIFT'}
+            <div className="race-hud-right-stack">
+              {isRaceMode && (
+                <div className="race-lap-hud-card" aria-live="polite">
+                  <div className="race-lap-hud-top">
+                    <span className="race-lap-hud-label">
+                      <Flag size={13} />
+                      <span>
+                        LAP: {Math.min(telemetry.currentLap, telemetry.totalLaps)} / {telemetry.totalLaps}
+                      </span>
+                    </span>
+                    <span className="race-cp-badge tabular-nums">
+                      CP {telemetry.currentCheckpoint}/{telemetry.totalCheckpoints}
+                    </span>
+                  </div>
+                  <div className="race-lap-hud-times tabular-nums">
+                    <div className="race-lap-time-row">
+                      <span className="race-lap-time-tag">LAP TIME</span>
+                      <span className="race-lap-time-val">
+                        {formatLapClock(telemetry.currentLapTimeMs)}
+                      </span>
+                    </div>
+                    <div className="race-lap-time-row best">
+                      <span className="race-lap-time-tag">BEST LAP</span>
+                      <span className="race-lap-time-val best">
+                        {formatLapClock(telemetry.bestLapMs)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div
+                className={`drift-hud-card ${telemetry.isDrifting ? 'drifting' : ''}`}
+                aria-live="polite"
+              >
+                <div className="drift-hud-top">
+                  <span className="drift-hud-label">
+                    <Flame size={13} />
+                    <span>
+                      {roomInfo?.mapId === 'endless_highway' ? 'LẠNG LÁCH' : 'ĐIỂM DRIFT'}
+                    </span>
                   </span>
-                </span>
-                {telemetry.isDrifting && <span className="drift-state-badge">DRIFT</span>}
-              </div>
-              <div className="drift-hud-value-row">
-                <span className="drift-hud-score tabular-nums">
-                  +{telemetry.driftScore.toLocaleString('vi-VN')}
-                </span>
-                <span className="drift-hud-rings tabular-nums">
-                  {roomInfo?.mapId === 'endless_highway'
-                    ? `${telemetry.driftRings} lần`
-                    : `${telemetry.driftRings} vòng`}
-                </span>
+                  {telemetry.isDrifting && <span className="drift-state-badge">DRIFT</span>}
+                </div>
+                <div className="drift-hud-value-row">
+                  <span className="drift-hud-score tabular-nums">
+                    +{telemetry.driftScore.toLocaleString('vi-VN')}
+                  </span>
+                  <span className="drift-hud-rings tabular-nums">
+                    {roomInfo?.mapId === 'endless_highway'
+                      ? `${telemetry.driftRings} lần`
+                      : `${telemetry.driftRings} vòng`}
+                  </span>
+                </div>
               </div>
             </div>
           )}

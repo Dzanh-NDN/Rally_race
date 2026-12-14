@@ -3,8 +3,10 @@ import { io, Socket } from 'socket.io-client';
 import {
   AdminVerifyResult,
   CarTuningConfig,
+  clampRaceLaps,
   CompactPlayerMovedTuple,
   CompactPlayerMoveTuple,
+  DEFAULT_RACE_LAPS,
   LobbyRoomSummary,
   MapId,
   normalizeMapId,
@@ -65,6 +67,11 @@ export interface RemotePlayerEntry {
   targetSteer: number;
   currentSteer: number;
   progress: number;
+  currentLap: number;
+  completedLaps: number;
+  currentCheckpoint: number;
+  distToNextCheckpoint: number;
+  bestLapMs: number | null;
   finished: boolean;
   finishTimeMs: number | null;
 }
@@ -81,6 +88,11 @@ export interface OutgoingPlayerMove {
   speed: number;
   steer?: number;
   progress?: number;
+  currentLap?: number;
+  completedLaps?: number;
+  currentCheckpoint?: number;
+  distToNextCheckpoint?: number;
+  bestLapMs?: number | null;
   finished?: boolean;
   finishTimeMs?: number | null;
   driftScore?: number;
@@ -101,6 +113,7 @@ export interface SocketCallbacks {
   }) => void;
   onRaceStarting?: (data: {
     roomId: string | null;
+    totalLaps: number;
     mySlot: number;
     slots: Record<string, number>;
     countdownSec: number;
@@ -168,6 +181,7 @@ export class SocketService {
   private currentRoomId: string | null = null;
   private currentMode: RoomMode = 'FREE_ROAM';
   private currentMapId: MapId = 'mountain';
+  private currentTotalLaps = DEFAULT_RACE_LAPS;
   private currentStatus: RoomStatus = 'FREE_ROAM';
   private currentHostId: string | null = null;
   private roomPlayersData: Record<string, PlayerState> = {};
@@ -176,8 +190,12 @@ export class SocketService {
   private isJoining = false;
   private readonly SEND_INTERVAL_MS = 50; // 20Hz
   private readonly HEARTBEAT_INTERVAL_MS = 1000;
-  private readonly moveTuple: CompactPlayerMoveTuple = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0];
-  private readonly lastSentTuple: CompactPlayerMoveTuple = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0];
+  private readonly moveTuple: CompactPlayerMoveTuple = [
+    0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, -1,
+  ];
+  private readonly lastSentTuple: CompactPlayerMoveTuple = [
+    0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, -1,
+  ];
   private hasSentMove = false;
   private dynamicLightsEnabled = true;
   private remotePlayers = new Map<string, RemotePlayerEntry>();
@@ -242,7 +260,9 @@ export class SocketService {
   }
 
   public setDynamicLightsEnabled(enabled: boolean): void {
-    this.dynamicLightsEnabled = Boolean(enabled);
+    const next = Boolean(enabled);
+    if (this.dynamicLightsEnabled === next) return;
+    this.dynamicLightsEnabled = next;
     const isNight = getCarLightingProfile(this.world).isNight;
     for (const entry of this.remotePlayers.values()) {
       applyHeadlightState(
@@ -261,6 +281,7 @@ export class SocketService {
         roomId: this.currentRoomId,
         mode: this.currentMode,
         mapId: this.currentMapId,
+        totalLaps: this.currentTotalLaps,
         status: this.currentStatus,
         hostId: this.currentHostId,
         myId: this.myPlayerId,
@@ -327,8 +348,18 @@ export class SocketService {
     if (data.steer !== undefined) {
       entry.targetSteer = THREE.MathUtils.clamp(Number(data.steer) || 0, -0.8, 0.8);
     }
-    // Trạng thái 'finished' của remote CHỈ đổi qua sự kiện 'player_finished' của server.
     if (typeof data.progress === 'number' && !entry.finished) entry.progress = data.progress;
+    if (typeof data.currentLap === 'number') entry.currentLap = data.currentLap;
+    if (typeof data.completedLaps === 'number') entry.completedLaps = data.completedLaps;
+    if (typeof data.currentCheckpoint === 'number') {
+      entry.currentCheckpoint = data.currentCheckpoint;
+    }
+    if (typeof data.distToNextCheckpoint === 'number') {
+      entry.distToNextCheckpoint = data.distToNextCheckpoint;
+    }
+    if (typeof data.bestLapMs === 'number' && data.bestLapMs > 0) {
+      entry.bestLapMs = data.bestLapMs;
+    }
   }
 
   private spawnRemotePlayer(player: PlayerState): void {
@@ -369,6 +400,12 @@ export class SocketService {
       targetSteer: initialSteer,
       currentSteer: initialSteer,
       progress: player.progress || 0,
+      currentLap: player.currentLap || 1,
+      completedLaps: player.completedLaps || 0,
+      currentCheckpoint: player.currentCheckpoint || 0,
+      distToNextCheckpoint:
+        typeof player.distToNextCheckpoint === 'number' ? player.distToNextCheckpoint : 999999,
+      bestLapMs: typeof player.bestLapMs === 'number' && player.bestLapMs > 0 ? player.bestLapMs : null,
       finished: isFinished,
       finishTimeMs: typeof player.finishTimeMs === 'number' ? player.finishTimeMs : null,
     };
@@ -376,6 +413,7 @@ export class SocketService {
     this.applyTransformFromData(entry, player);
     meshParts.car.position.copy(entry.targetPos);
     meshParts.car.quaternion.copy(entry.targetQuat);
+
     this.scene.add(meshParts.car);
     this.remotePlayers.set(player.id, entry);
   }
@@ -392,6 +430,11 @@ export class SocketService {
       entry.targetSteer = 0;
       entry.currentSteer = 0;
       entry.progress = 0;
+      entry.currentLap = 1;
+      entry.completedLaps = 0;
+      entry.currentCheckpoint = 0;
+      entry.distToNextCheckpoint = 999999;
+      entry.bestLapMs = null;
       entry.finished = false;
       entry.finishTimeMs = null;
       entry.mesh.visible = true;
@@ -423,44 +466,43 @@ export class SocketService {
       this.currentRoomId = payload.roomId;
       this.currentMode = payload.mode === 'RACE' ? 'RACE' : 'FREE_ROAM';
       this.currentMapId = normalizeMapId(payload.mapId);
+      this.currentTotalLaps =
+        this.currentMode === 'RACE' ? clampRaceLaps(payload.totalLaps, DEFAULT_RACE_LAPS) : 1;
       this.currentStatus = payload.status || 'FREE_ROAM';
       this.currentHostId = payload.hostId || this.myPlayerId;
       this.roomPlayersData = { ...(payload.players || {}) };
 
+      const myId = this.myPlayerId;
       Object.values(this.roomPlayersData).forEach((p) => {
-        if (p.id !== this.myPlayerId) {
+        if (p && p.id !== myId) {
           this.spawnRemotePlayer(p);
         }
       });
 
-      if (this.currentRoomId && this.myPlayerId && this.currentHostId) {
-        this.callbacks.onRoomJoined?.({
-          roomId: this.currentRoomId,
-          mode: this.currentMode,
-          mapId: this.currentMapId,
-          status: this.currentStatus,
-          hostId: this.currentHostId,
-          myId: this.myPlayerId,
-          playerName:
-            payload.playerName || this.roomPlayersData[this.myPlayerId]?.name || 'Racer',
-          players: { ...this.roomPlayersData },
-          playerCount: Object.keys(this.roomPlayersData).length,
-        });
-      }
-      this.notifyCount();
+      this.callbacks.onRoomJoined?.({
+        roomId: this.currentRoomId!,
+        mode: this.currentMode,
+        mapId: this.currentMapId,
+        totalLaps: this.currentTotalLaps,
+        status: this.currentStatus,
+        hostId: this.currentHostId!,
+        myId: this.myPlayerId!,
+        playerName: payload.playerName,
+        players: { ...this.roomPlayersData },
+        playerCount: Object.keys(this.roomPlayersData).length,
+      });
       this.callbacks.onPlayersStateChange?.({ ...this.roomPlayersData });
+      this.notifyCount();
     });
 
     s.on('join_error', (payload) => {
       this.isJoining = false;
-      this.currentRoomId = null;
-      const msg = payload?.message || 'Không thể vào phòng. Vui lòng thử lại.';
-      this.callbacks.onJoinError?.(msg);
+      this.callbacks.onJoinError?.(payload?.message || 'Không thể vào phòng.');
     });
 
     s.on('player_joined', (payload) => {
       const player: PlayerState | undefined = payload?.player || payload;
-      if (!player || !player.id) return;
+      if (!player || !player.id || player.id === this.myPlayerId) return;
       if (payload?.hostId) this.currentHostId = payload.hostId;
       if (payload?.status) this.currentStatus = payload.status;
       this.roomPlayersData[player.id] = player;
@@ -474,82 +516,195 @@ export class SocketService {
       });
     });
 
-    s.on('player_moved', (raw: CompactPlayerMovedTuple | (Partial<PlayerState> & { id?: string })) => {
-      if (!raw) return;
-      let id: string | undefined;
-      let x = 0;
-      let y = 0;
-      let z = 0;
-      let qx = 0;
-      let qy = 0;
-      let qz = 0;
-      let qw = 1;
-      let gear: number | undefined;
-      let speed = 0;
-      let steer = 0;
-      let progress: number | undefined;
-      let driftScore: number | undefined;
-      let driftRings: number | undefined;
-
-      if (Array.isArray(raw)) {
-        id = typeof raw[0] === 'string' ? raw[0] : undefined;
-        x = Number(raw[1]) || 0;
-        y = Number(raw[2]) || 0;
-        z = Number(raw[3]) || 0;
-        qx = Number(raw[4]) || 0;
-        qy = Number(raw[5]) || 0;
-        qz = Number(raw[6]) || 0;
-        qw = raw[7] !== undefined ? Number(raw[7]) : 1;
-        gear = Number(raw[8]);
-        speed = Number(raw[9]) || 0;
-        steer = Number(raw[10]) || 0;
-        progress = typeof raw[11] === 'number' ? raw[11] : undefined;
-        driftScore = typeof raw[12] === 'number' ? raw[12] : undefined;
-        driftRings = typeof raw[13] === 'number' ? raw[13] : undefined;
-      } else {
-        id = raw.id;
-        x = Number(raw.x) || 0;
-        y = Number(raw.y) || 0;
-        z = Number(raw.z) || 0;
-        qx = Number(raw.qx) || 0;
-        qy = Number(raw.qy) || 0;
-        qz = Number(raw.qz) || 0;
-        qw = raw.qw !== undefined ? Number(raw.qw) : 1;
-        gear = raw.gear;
-        speed = Number(raw.speed) || 0;
-        steer = Number(raw.steer) || 0;
-        progress = typeof raw.progress === 'number' ? raw.progress : undefined;
-        driftScore = typeof raw.driftScore === 'number' ? raw.driftScore : undefined;
-        driftRings = typeof raw.driftRings === 'number' ? raw.driftRings : undefined;
-      }
-
-      if (!id) return;
-      const entry = this.remotePlayers.get(id);
-      if (entry) {
-        entry.targetPos.set(x, y, z);
-        entry.targetQuat.set(qx, qy, qz, qw).normalize();
-        entry.speed = speed;
-        entry.targetSteer = THREE.MathUtils.clamp(steer, -0.8, 0.8);
-        if (progress !== undefined && !entry.finished) {
-          entry.progress = progress;
+    s.on(
+      'player_checkpoint',
+      (payload: {
+        id?: string;
+        currentLap?: number;
+        currentCheckpoint?: number;
+        distToNextCheckpoint?: number;
+      }) => {
+        const id = payload?.id;
+        if (!id || id === this.myPlayerId) return;
+        const p = this.roomPlayersData[id];
+        if (p) {
+          if (typeof payload.currentLap === 'number') p.currentLap = payload.currentLap;
+          if (typeof payload.currentCheckpoint === 'number') {
+            p.currentCheckpoint = payload.currentCheckpoint;
+          }
+          if (typeof payload.distToNextCheckpoint === 'number') {
+            p.distToNextCheckpoint = payload.distToNextCheckpoint;
+          }
         }
-        if (entry.finished) {
-          entry.mesh.visible = false;
+        const entry = this.remotePlayers.get(id);
+        if (entry) {
+          if (typeof payload.currentLap === 'number') entry.currentLap = payload.currentLap;
+          if (typeof payload.currentCheckpoint === 'number') {
+            entry.currentCheckpoint = payload.currentCheckpoint;
+          }
+          if (typeof payload.distToNextCheckpoint === 'number') {
+            entry.distToNextCheckpoint = payload.distToNextCheckpoint;
+          }
         }
       }
-      const p = this.roomPlayersData[id];
-      if (p) {
-        p.x = x;
-        p.y = y;
-        p.z = z;
-        if (typeof gear === 'number' && Number.isFinite(gear)) p.gear = gear;
-        p.speed = speed;
-        p.steer = steer;
-        if (progress !== undefined && !p.finished) p.progress = progress;
-        if (driftScore !== undefined) p.driftScore = driftScore;
-        if (driftRings !== undefined) p.driftRings = driftRings;
+    );
+
+    s.on(
+      'player_lap_completed',
+      (payload: {
+        id?: string;
+        completedLaps?: number;
+        currentLap?: number;
+        currentCheckpoint?: number;
+        bestLapMs?: number | null;
+      }) => {
+        const id = payload?.id;
+        if (!id) return;
+        const p = this.roomPlayersData[id];
+        if (p) {
+          if (typeof payload.completedLaps === 'number') p.completedLaps = payload.completedLaps;
+          if (typeof payload.currentLap === 'number') p.currentLap = payload.currentLap;
+          if (typeof payload.currentCheckpoint === 'number') {
+            p.currentCheckpoint = payload.currentCheckpoint;
+          }
+          if (typeof payload.bestLapMs === 'number' && payload.bestLapMs > 0) {
+            p.bestLapMs = payload.bestLapMs;
+          }
+        }
+        const entry = this.remotePlayers.get(id);
+        if (entry) {
+          if (typeof payload.completedLaps === 'number') entry.completedLaps = payload.completedLaps;
+          if (typeof payload.currentLap === 'number') entry.currentLap = payload.currentLap;
+          if (typeof payload.currentCheckpoint === 'number') {
+            entry.currentCheckpoint = payload.currentCheckpoint;
+          }
+          if (typeof payload.bestLapMs === 'number' && payload.bestLapMs > 0) {
+            entry.bestLapMs = payload.bestLapMs;
+          }
+        }
       }
-    });
+    );
+
+    s.on(
+      'player_moved',
+      (raw: CompactPlayerMovedTuple | (Partial<PlayerState> & { id?: string })) => {
+        if (!raw) return;
+        let id: string | undefined;
+        let x = 0;
+        let y = 0;
+        let z = 0;
+        let qx = 0;
+        let qy = 0;
+        let qz = 0;
+        let qw = 1;
+        let gear: number | undefined;
+        let speed = 0;
+        let steer = 0;
+        let progress: number | undefined;
+        let driftScore: number | undefined;
+        let driftRings: number | undefined;
+        let currentLap: number | undefined;
+        let currentCheckpoint: number | undefined;
+        let distToNextCheckpoint: number | undefined;
+        let bestLapMs: number | undefined;
+
+        if (Array.isArray(raw)) {
+          id = typeof raw[0] === 'string' ? raw[0] : undefined;
+          x = Number(raw[1]) || 0;
+          y = Number(raw[2]) || 0;
+          z = Number(raw[3]) || 0;
+          qx = Number(raw[4]) || 0;
+          qy = Number(raw[5]) || 0;
+          qz = Number(raw[6]) || 0;
+          qw = raw[7] !== undefined ? Number(raw[7]) : 1;
+          gear = Number(raw[8]);
+          speed = Number(raw[9]) || 0;
+          steer = Number(raw[10]) || 0;
+          progress = typeof raw[11] === 'number' ? raw[11] : undefined;
+          driftScore = typeof raw[12] === 'number' ? raw[12] : undefined;
+          driftRings = typeof raw[13] === 'number' ? raw[13] : undefined;
+          currentLap = typeof raw[14] === 'number' ? raw[14] : undefined;
+          currentCheckpoint = typeof raw[15] === 'number' ? raw[15] : undefined;
+          distToNextCheckpoint = typeof raw[16] === 'number' ? raw[16] : undefined;
+          bestLapMs = typeof raw[17] === 'number' && raw[17] > 0 ? raw[17] : undefined;
+        } else {
+          id = raw.id;
+          x = Number(raw.x) || 0;
+          y = Number(raw.y) || 0;
+          z = Number(raw.z) || 0;
+          qx = Number(raw.qx) || 0;
+          qy = Number(raw.qy) || 0;
+          qz = Number(raw.qz) || 0;
+          qw = raw.qw !== undefined ? Number(raw.qw) : 1;
+          gear = raw.gear;
+          speed = Number(raw.speed) || 0;
+          steer = Number(raw.steer) || 0;
+          progress = typeof raw.progress === 'number' ? raw.progress : undefined;
+          driftScore = typeof raw.driftScore === 'number' ? raw.driftScore : undefined;
+          driftRings = typeof raw.driftRings === 'number' ? raw.driftRings : undefined;
+          currentLap = typeof raw.currentLap === 'number' ? raw.currentLap : undefined;
+          currentCheckpoint =
+            typeof raw.currentCheckpoint === 'number' ? raw.currentCheckpoint : undefined;
+          distToNextCheckpoint =
+            typeof raw.distToNextCheckpoint === 'number' ? raw.distToNextCheckpoint : undefined;
+          bestLapMs =
+            typeof raw.bestLapMs === 'number' && raw.bestLapMs > 0 ? raw.bestLapMs : undefined;
+        }
+
+        if (!id) return;
+        const entry = this.remotePlayers.get(id);
+        if (entry) {
+          entry.targetPos.set(x, y, z);
+          entry.targetQuat.set(qx, qy, qz, qw).normalize();
+          entry.speed = speed;
+          entry.targetSteer = THREE.MathUtils.clamp(steer, -0.8, 0.8);
+          if (progress !== undefined && !entry.finished) {
+            entry.progress = progress;
+          }
+          if (currentLap !== undefined && !entry.finished) {
+            entry.currentLap = currentLap;
+            entry.completedLaps = Math.max(0, currentLap - 1);
+          }
+          if (currentCheckpoint !== undefined && !entry.finished) {
+            entry.currentCheckpoint = currentCheckpoint;
+          }
+          if (distToNextCheckpoint !== undefined && !entry.finished) {
+            entry.distToNextCheckpoint = distToNextCheckpoint;
+          }
+          if (bestLapMs !== undefined) {
+            entry.bestLapMs = bestLapMs;
+          }
+          if (entry.finished) {
+            entry.mesh.visible = false;
+          }
+        }
+        const p = this.roomPlayersData[id];
+        if (p) {
+          p.x = x;
+          p.y = y;
+          p.z = z;
+          if (typeof gear === 'number' && Number.isFinite(gear)) p.gear = gear;
+          p.speed = speed;
+          p.steer = steer;
+          if (progress !== undefined && !p.finished) p.progress = progress;
+          if (driftScore !== undefined) p.driftScore = driftScore;
+          if (driftRings !== undefined) p.driftRings = driftRings;
+          if (currentLap !== undefined && !p.finished) {
+            p.currentLap = currentLap;
+            p.completedLaps = Math.max(0, currentLap - 1);
+          }
+          if (currentCheckpoint !== undefined && !p.finished) {
+            p.currentCheckpoint = currentCheckpoint;
+          }
+          if (distToNextCheckpoint !== undefined && !p.finished) {
+            p.distToNextCheckpoint = distToNextCheckpoint;
+          }
+          if (bestLapMs !== undefined) {
+            p.bestLapMs = bestLapMs;
+          }
+        }
+      }
+    );
 
     s.on('player_finished', (data) => {
       const finishedId: string | undefined = data?.playerId || data?.id;
@@ -566,24 +721,32 @@ export class SocketService {
         p.finished = true;
         p.progress = 1;
         p.finishTimeMs = finishTimeMs;
+        p.completedLaps =
+          typeof data.completedLaps === 'number' ? data.completedLaps : this.currentTotalLaps;
+        p.distToNextCheckpoint = 0;
+        if (typeof data.bestLapMs === 'number' && data.bestLapMs > 0) p.bestLapMs = data.bestLapMs;
+        if (Array.isArray(data.lapTimesMs)) p.lapTimesMs = data.lapTimesMs;
         if (typeof data.driftScore === 'number') p.driftScore = data.driftScore;
         if (typeof data.driftRings === 'number') p.driftRings = data.driftRings;
       }
 
       if (isLocal) {
-        // Chính mình về đích: giao cho GameEngine khóa điều khiển + bật Spectate
         this.callbacks.onLocalPlayerFinished?.({ playerId, finishTimeMs });
         return;
       }
 
-      // Người khác về đích: CHỈ ẩn xe của họ (không đụng tới điều khiển/camera của mình)
       const entry = this.remotePlayers.get(playerId);
       if (entry) {
         entry.finished = true;
         entry.progress = 1;
         entry.finishTimeMs = finishTimeMs;
+        entry.completedLaps =
+          typeof data.completedLaps === 'number' ? data.completedLaps : this.currentTotalLaps;
+        entry.distToNextCheckpoint = 0;
+        if (typeof data.bestLapMs === 'number' && data.bestLapMs > 0) entry.bestLapMs = data.bestLapMs;
         entry.mesh.visible = false;
       }
+
       if (alreadyFinished) return;
       this.callbacks.onPlayerFinished?.({ playerId, finishTimeMs });
     });
@@ -675,6 +838,9 @@ export class SocketService {
 
     s.on('race_starting', (payload) => {
       this.currentStatus = 'RACING';
+      if (payload?.totalLaps !== undefined) {
+        this.currentTotalLaps = clampRaceLaps(payload.totalLaps, this.currentTotalLaps);
+      }
       const slots: Record<string, number> = payload?.slots || {};
       const countdownSec: number = payload?.countdownSec ?? 3;
       this.snapRemotePlayersToGrid(slots);
@@ -682,6 +848,12 @@ export class SocketService {
         if (this.roomPlayersData[pid]) {
           this.roomPlayersData[pid].slot = slotIdx;
           this.roomPlayersData[pid].progress = 0;
+          this.roomPlayersData[pid].currentLap = 1;
+          this.roomPlayersData[pid].completedLaps = 0;
+          this.roomPlayersData[pid].currentCheckpoint = 0;
+          this.roomPlayersData[pid].distToNextCheckpoint = 999999;
+          this.roomPlayersData[pid].bestLapMs = null;
+          this.roomPlayersData[pid].lapTimesMs = [];
           this.roomPlayersData[pid].finished = false;
           this.roomPlayersData[pid].finishTimeMs = null;
           this.roomPlayersData[pid].driftScore = 0;
@@ -690,6 +862,7 @@ export class SocketService {
       });
       this.callbacks.onRaceStarting?.({
         roomId: this.currentRoomId,
+        totalLaps: this.currentTotalLaps,
         mySlot: this.myPlayerId ? (slots[this.myPlayerId] ?? 0) : 0,
         slots,
         countdownSec,
@@ -704,12 +877,18 @@ export class SocketService {
     s.on('race_ended', (payload: RaceEndedPayload) => {
       if (!payload) return;
       this.currentStatus = 'FINISHED';
+      if (payload.totalLaps !== undefined) {
+        this.currentTotalLaps = clampRaceLaps(payload.totalLaps, this.currentTotalLaps);
+      }
       if (Array.isArray(payload.results)) {
         payload.results.forEach((item) => {
           if (this.roomPlayersData[item.id]) {
             this.roomPlayersData[item.id].finished = item.finished;
             this.roomPlayersData[item.id].finishTimeMs = item.finishTimeMs;
             this.roomPlayersData[item.id].progress = item.progress;
+            this.roomPlayersData[item.id].completedLaps = item.completedLaps;
+            this.roomPlayersData[item.id].bestLapMs = item.bestLapMs;
+            this.roomPlayersData[item.id].lapTimesMs = item.lapTimesMs;
             this.roomPlayersData[item.id].driftScore = item.driftScore;
             this.roomPlayersData[item.id].driftRings = item.driftRings;
           }
@@ -718,6 +897,8 @@ export class SocketService {
             entry.finished = item.finished;
             entry.finishTimeMs = item.finishTimeMs;
             entry.progress = item.progress;
+            entry.completedLaps = item.completedLaps;
+            entry.bestLapMs = item.bestLapMs;
             if (item.finished) {
               entry.mesh.visible = false;
             }
@@ -732,6 +913,9 @@ export class SocketService {
       this.currentStatus = payload.status || 'WAITING';
       this.currentHostId = payload.hostId || this.currentHostId;
       this.currentMapId = normalizeMapId(payload.mapId || this.currentMapId);
+      if (payload.totalLaps !== undefined) {
+        this.currentTotalLaps = clampRaceLaps(payload.totalLaps, this.currentTotalLaps);
+      }
       this.roomPlayersData = { ...(payload.players || {}) };
 
       for (const entry of this.remotePlayers.values()) {
@@ -739,6 +923,11 @@ export class SocketService {
         entry.finished = false;
         entry.finishTimeMs = null;
         entry.progress = 0;
+        entry.currentLap = 1;
+        entry.completedLaps = 0;
+        entry.currentCheckpoint = 0;
+        entry.distToNextCheckpoint = 999999;
+        entry.bestLapMs = null;
         entry.speed = 0;
         entry.mesh.visible = true;
         entry.nameplate.visible = true;
@@ -749,24 +938,21 @@ export class SocketService {
         }
       }
 
-      if (this.myPlayerId && this.currentHostId) {
-        this.callbacks.onReturnedToLobby?.({
-          roomId: this.currentRoomId,
-          mode: this.currentMode,
-          mapId: this.currentMapId,
-          status: this.currentStatus,
-          hostId: this.currentHostId,
-          myId: this.myPlayerId,
-          players: { ...this.roomPlayersData },
-        });
-      }
+      this.callbacks.onReturnedToLobby?.({
+        roomId: this.currentRoomId,
+        mode: this.currentMode,
+        mapId: this.currentMapId,
+        totalLaps: this.currentTotalLaps,
+        status: this.currentStatus,
+        hostId: this.currentHostId!,
+        myId: this.myPlayerId!,
+        players: { ...this.roomPlayersData },
+      });
       this.callbacks.onPlayersStateChange?.({ ...this.roomPlayersData });
     });
 
     s.on('disconnect', () => {
       this.isJoining = false;
-      this.currentRoomId = null;
-      this.currentStatus = 'FREE_ROAM';
       this.clearAllRemotePlayers();
     });
 
@@ -865,6 +1051,7 @@ export class SocketService {
     roomId,
     mode = 'FREE_ROAM',
     mapId,
+    totalLaps,
     carConfig,
     headlightsOn = true,
   }: {
@@ -873,6 +1060,7 @@ export class SocketService {
     roomId: string;
     mode?: RoomMode;
     mapId?: MapId;
+    totalLaps?: number;
     carConfig: CarTuningConfig;
     headlightsOn?: boolean;
   }): void {
@@ -886,6 +1074,7 @@ export class SocketService {
         roomId,
         mode,
         mapId,
+        totalLaps: mode === 'RACE' ? clampRaceLaps(totalLaps, DEFAULT_RACE_LAPS) : 1,
         carConfig,
         headlightsOn: headlightsOn !== false,
       });
@@ -921,6 +1110,7 @@ export class SocketService {
       this.socket.emit('leave_room');
     }
     this.currentRoomId = null;
+    this.currentTotalLaps = DEFAULT_RACE_LAPS;
     this.currentStatus = 'FREE_ROAM';
     this.currentHostId = null;
     this.clearAllRemotePlayers();
@@ -946,11 +1136,18 @@ export class SocketService {
     tuple[10] = round4(state.progress ?? 0);
     tuple[11] = Math.max(0, Math.round(Number(state.driftScore) || 0));
     tuple[12] = Math.max(0, Math.round(Number(state.driftRings) || 0));
+    tuple[13] = Math.max(1, Math.round(Number(state.currentLap) || 1));
+    tuple[14] = Math.max(0, Math.round(Number(state.currentCheckpoint) || 0));
+    tuple[15] = Math.max(0, round2(Number(state.distToNextCheckpoint) || 0));
+    tuple[16] =
+      typeof state.bestLapMs === 'number' && state.bestLapMs > 0
+        ? Math.round(state.bestLapMs)
+        : -1;
 
     if (!force && this.hasSentMove) {
       const isStationary = Math.abs(tuple[8]) < 0.05;
       let unchanged = true;
-      for (let i = 0; i < 13; i++) {
+      for (let i = 0; i < 17; i++) {
         if (tuple[i] !== this.lastSentTuple[i]) {
           unchanged = false;
           break;
@@ -963,7 +1160,7 @@ export class SocketService {
 
     this.lastSendTime = now;
     this.hasSentMove = true;
-    for (let i = 0; i < 13; i++) {
+    for (let i = 0; i < 17; i++) {
       this.lastSentTuple[i] = tuple[i];
     }
 
@@ -976,6 +1173,11 @@ export class SocketService {
       me.speed = tuple[8];
       me.steer = tuple[9];
       if (typeof state.progress === 'number') me.progress = tuple[10];
+      if (typeof state.currentLap === 'number') me.currentLap = tuple[13];
+      if (typeof state.completedLaps === 'number') me.completedLaps = state.completedLaps;
+      if (typeof state.currentCheckpoint === 'number') me.currentCheckpoint = tuple[14];
+      if (typeof state.distToNextCheckpoint === 'number') me.distToNextCheckpoint = tuple[15];
+      if (state.bestLapMs !== undefined) me.bestLapMs = state.bestLapMs;
       if (typeof state.finished === 'boolean') me.finished = state.finished;
       if (typeof state.finishTimeMs === 'number' || state.finishTimeMs === null) {
         me.finishTimeMs = state.finishTimeMs;
@@ -987,9 +1189,41 @@ export class SocketService {
     this.socket.emit('player_move', tuple);
   }
 
-  /** Báo cho server biết xe của CHÍNH MÌNH đã cán vạch đích (server dùng socket.id người gửi). */
+  public sendCheckpointPassed(payload: {
+    lap: number;
+    checkpointIndex: number;
+    distToNextCheckpoint?: number;
+  }): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
+    this.socket.emit('checkpoint_passed', {
+      lap: payload.lap,
+      checkpointIndex: payload.checkpointIndex,
+      distToNextCheckpoint:
+        typeof payload.distToNextCheckpoint === 'number'
+          ? round2(payload.distToNextCheckpoint)
+          : 0,
+    });
+  }
+
+  public sendLapCompleted(payload: {
+    lap: number;
+    lapTimeMs: number;
+    bestLapMs: number | null;
+  }): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
+    this.socket.emit('lap_completed', {
+      lap: payload.lap,
+      lapTimeMs: Math.round(payload.lapTimeMs),
+      bestLapMs: payload.bestLapMs !== null ? Math.round(payload.bestLapMs) : null,
+    });
+  }
+
+  /** Báo cho server biết xe của CHÍNH MÌNH đã cán vạch đích ở vòng cuối (server dùng socket.id người gửi). */
   public sendFinishRace(payload: {
     finishTimeMs: number | null;
+    lastLapTimeMs?: number | null;
+    lapTimesMs?: number[];
+    bestLapMs?: number | null;
     driftScore?: number;
     driftRings?: number;
   }): void {
@@ -998,6 +1232,9 @@ export class SocketService {
       playerId: this.socket.id,
       finishTimeMs: payload.finishTimeMs,
       finishTime: payload.finishTimeMs !== null ? payload.finishTimeMs / 1000 : null,
+      lastLapTimeMs: payload.lastLapTimeMs ?? null,
+      lapTimesMs: payload.lapTimesMs ?? [],
+      bestLapMs: payload.bestLapMs ?? null,
       driftScore: payload.driftScore ?? 0,
       driftRings: payload.driftRings ?? 0,
     });
@@ -1074,6 +1311,10 @@ export class SocketService {
 
   public getRoomHostId(): string | null {
     return this.currentHostId;
+  }
+
+  public getRoomTotalLaps(): number {
+    return this.currentTotalLaps;
   }
 
   public getRoomPlayersSnapshot(): Record<string, PlayerState> {

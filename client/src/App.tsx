@@ -4,12 +4,14 @@ import {
   AppState,
   CarTuningConfig,
   ControlMode,
+  DEFAULT_RACE_LAPS,
   DriftNotice,
   GameSettings,
   GraphicsSettings,
   KeyBindings,
   LeaderboardEntry,
   MapId,
+  RACE_CHECKPOINT_COUNT,
   RoomInfo,
   SpectateTarget,
   TelemetryData,
@@ -46,6 +48,7 @@ import { Leaderboard } from './components/hud/Leaderboard';
 import { RaceResultModal } from './components/hud/RaceResultModal';
 import { SpectateBar } from './components/hud/SpectateBar';
 import { Settings } from 'lucide-react';
+import './styles/race-laps.css';
 
 const INITIAL_TELEMETRY: TelemetryData = {
   speedKmh: 0,
@@ -64,6 +67,12 @@ const INITIAL_TELEMETRY: TelemetryData = {
   driftRings: 0,
   headlightsOn: true,
   hornActive: false,
+  currentLap: 1,
+  totalLaps: DEFAULT_RACE_LAPS,
+  currentCheckpoint: 0,
+  totalCheckpoints: RACE_CHECKPOINT_COUNT,
+  currentLapTimeMs: 0,
+  bestLapMs: null,
 };
 
 const INITIAL_ADMIN: AdminState = {
@@ -223,6 +232,7 @@ export function App() {
     roomId: string;
     mode: 'FREE_ROAM' | 'RACE';
     mapId?: MapId;
+    totalLaps?: number;
   }) => {
     setJoinError('');
     engineRef.current?.joinOrCreateRoom(payload);
@@ -501,6 +511,7 @@ export function App() {
       <RaceResultModal
         isOpen={isPlayingActive && isRaceMode && raceEnded}
         mapId={raceResultData?.mapId || roomInfo?.mapId}
+        totalLaps={raceResultData?.totalLaps ?? roomInfo?.totalLaps ?? DEFAULT_RACE_LAPS}
         reason={raceResultData?.reason}
         results={raceResultData?.results || leaderboard}
         isHost={Boolean(roomInfo && roomInfo.myId === roomInfo.hostId)}

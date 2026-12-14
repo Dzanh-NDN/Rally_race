@@ -40,9 +40,9 @@ export type {
 const GRAVITY_SLOPE = 14.5;
 const MAX_CLIMB_DEG = 35;
 const ZONE_ACTIVATION_SECONDS = 5;
-const ZONE_ENTER_SPEED_KMH = 150;
+const ZONE_ENTER_SPEED_KMH = 130;
 const ZONE_EXIT_SPEED_KMH = 100;
-const ZONE_STAT_MULT = 1.5;
+const ZONE_STAT_MULT = 1.1;
 
 export interface GearSpec {
   label: string;
