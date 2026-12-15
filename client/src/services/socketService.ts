@@ -10,6 +10,7 @@ import {
   LobbyRoomSummary,
   MapId,
   normalizeMapId,
+  PlayerRole,
   PlayerState,
   RaceCountdownEndPayload,
   RaceEndedPayload,
@@ -126,6 +127,7 @@ export interface SocketCallbacks {
   onRaceEnded?: (payload: RaceEndedPayload) => void;
   onReturnedToLobby?: (info: RoomInfo) => void;
   onJoinError?: (message: string) => void;
+  onRoleError?: (message: string) => void;
   onRoomCountChange?: (data: { roomId: string; mode: RoomMode; playerCount: number }) => void;
   onAdminAuthChange?: (unlocked: boolean, errorMsg?: string) => void;
   onPlayersStateChange?: (players: Record<string, PlayerState>) => void;
@@ -184,6 +186,7 @@ export class SocketService {
   private currentTotalLaps = DEFAULT_RACE_LAPS;
   private currentStatus: RoomStatus = 'FREE_ROAM';
   private currentHostId: string | null = null;
+  private myRole: PlayerRole = 'racer';
   private roomPlayersData: Record<string, PlayerState> = {};
   private lastSendTime = 0;
   private pendingJoinHandler: (() => void) | null = null;
@@ -285,6 +288,7 @@ export class SocketService {
         status: this.currentStatus,
         hostId: this.currentHostId,
         myId: this.myPlayerId,
+        myRole: this.myRole,
         players: { ...this.roomPlayersData },
       });
     }
@@ -364,6 +368,10 @@ export class SocketService {
 
   private spawnRemotePlayer(player: PlayerState): void {
     if (!player || !player.id || player.id === this.myPlayerId) return;
+    if (player.role === 'spectator') {
+      this.removeRemotePlayer(player.id);
+      return;
+    }
     if (this.remotePlayers.has(player.id)) {
       this.removeRemotePlayer(player.id);
     }
@@ -471,10 +479,15 @@ export class SocketService {
       this.currentStatus = payload.status || 'FREE_ROAM';
       this.currentHostId = payload.hostId || this.myPlayerId;
       this.roomPlayersData = { ...(payload.players || {}) };
+      const localEntry = this.myPlayerId ? this.roomPlayersData[this.myPlayerId] : undefined;
+      this.myRole =
+        payload.myRole === 'spectator' || localEntry?.role === 'spectator'
+          ? 'spectator'
+          : 'racer';
 
       const myId = this.myPlayerId;
       Object.values(this.roomPlayersData).forEach((p) => {
-        if (p && p.id !== myId) {
+        if (p && p.id !== myId && p.role !== 'spectator') {
           this.spawnRemotePlayer(p);
         }
       });
@@ -487,6 +500,15 @@ export class SocketService {
         status: this.currentStatus,
         hostId: this.currentHostId!,
         myId: this.myPlayerId!,
+        myRole: this.myRole,
+        raceStartAtMs: typeof payload.raceStartAtMs === 'number' ? payload.raceStartAtMs : null,
+        raceEndDeadlineMs:
+          typeof payload.raceEndDeadlineMs === 'number' ? payload.raceEndDeadlineMs : null,
+        firstFinisherId:
+          typeof payload.firstFinisherId === 'string' ? payload.firstFinisherId : null,
+        firstFinisherName:
+          typeof payload.firstFinisherName === 'string' ? payload.firstFinisherName : null,
+        serverNowMs: typeof payload.serverNowMs === 'number' ? payload.serverNowMs : Date.now(),
         playerName: payload.playerName,
         players: { ...this.roomPlayersData },
         playerCount: Object.keys(this.roomPlayersData).length,
@@ -498,6 +520,32 @@ export class SocketService {
     s.on('join_error', (payload) => {
       this.isJoining = false;
       this.callbacks.onJoinError?.(payload?.message || 'Không thể vào phòng.');
+    });
+
+    s.on('role_error', (payload) => {
+      this.callbacks.onRoleError?.(payload?.message || 'Không thể đổi vai trò.');
+    });
+
+    s.on('room_roles_updated', (payload) => {
+      if (!payload || !this.currentRoomId) return;
+      this.roomPlayersData = { ...(payload.players || {}) };
+      const localEntry = this.myPlayerId ? this.roomPlayersData[this.myPlayerId] : undefined;
+      this.myRole = localEntry?.role === 'spectator' ? 'spectator' : 'racer';
+
+      for (const pid of Array.from(this.remotePlayers.keys())) {
+        const p = this.roomPlayersData[pid];
+        if (!p || pid === this.myPlayerId || p.role === 'spectator') {
+          this.removeRemotePlayer(pid);
+        }
+      }
+      Object.values(this.roomPlayersData).forEach((p) => {
+        if (p && p.id !== this.myPlayerId && p.role !== 'spectator' && !this.remotePlayers.has(p.id)) {
+          this.spawnRemotePlayer(p);
+        }
+      });
+
+      this.emitRoomUpdated();
+      this.notifyCount();
     });
 
     s.on('player_joined', (payload) => {
@@ -917,9 +965,15 @@ export class SocketService {
         this.currentTotalLaps = clampRaceLaps(payload.totalLaps, this.currentTotalLaps);
       }
       this.roomPlayersData = { ...(payload.players || {}) };
+      const localEntry = this.myPlayerId ? this.roomPlayersData[this.myPlayerId] : undefined;
+      this.myRole = localEntry?.role === 'spectator' ? 'spectator' : 'racer';
 
       for (const entry of this.remotePlayers.values()) {
         const remoteState = this.roomPlayersData[entry.id];
+        if (!remoteState || remoteState.role === 'spectator') {
+          this.removeRemotePlayer(entry.id);
+          continue;
+        }
         entry.finished = false;
         entry.finishTimeMs = null;
         entry.progress = 0;
@@ -931,11 +985,9 @@ export class SocketService {
         entry.speed = 0;
         entry.mesh.visible = true;
         entry.nameplate.visible = true;
-        if (remoteState) {
-          this.applyTransformFromData(entry, remoteState);
-          entry.mesh.position.copy(entry.targetPos);
-          entry.mesh.quaternion.copy(entry.targetQuat);
-        }
+        this.applyTransformFromData(entry, remoteState);
+        entry.mesh.position.copy(entry.targetPos);
+        entry.mesh.quaternion.copy(entry.targetQuat);
       }
 
       this.callbacks.onReturnedToLobby?.({
@@ -946,6 +998,7 @@ export class SocketService {
         status: this.currentStatus,
         hostId: this.currentHostId!,
         myId: this.myPlayerId!,
+        myRole: this.myRole,
         players: { ...this.roomPlayersData },
       });
       this.callbacks.onPlayersStateChange?.({ ...this.roomPlayersData });
@@ -1052,6 +1105,7 @@ export class SocketService {
     mode = 'FREE_ROAM',
     mapId,
     totalLaps,
+    role,
     carConfig,
     headlightsOn = true,
   }: {
@@ -1061,6 +1115,7 @@ export class SocketService {
     mode?: RoomMode;
     mapId?: MapId;
     totalLaps?: number;
+    role?: PlayerRole;
     carConfig: CarTuningConfig;
     headlightsOn?: boolean;
   }): void {
@@ -1075,6 +1130,7 @@ export class SocketService {
         mode,
         mapId,
         totalLaps: mode === 'RACE' ? clampRaceLaps(totalLaps, DEFAULT_RACE_LAPS) : 1,
+        role,
         carConfig,
         headlightsOn: headlightsOn !== false,
       });
@@ -1090,6 +1146,11 @@ export class SocketService {
       s.once('connect', this.pendingJoinHandler);
       s.connect();
     }
+  }
+
+  public switchRole(role?: PlayerRole): void {
+    if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
+    this.socket.emit('switch_role', role ? { role } : {});
   }
 
   public startRace(): void {
@@ -1113,10 +1174,12 @@ export class SocketService {
     this.currentTotalLaps = DEFAULT_RACE_LAPS;
     this.currentStatus = 'FREE_ROAM';
     this.currentHostId = null;
+    this.myRole = 'racer';
     this.clearAllRemotePlayers();
   }
 
   public sendPlayerState(state: OutgoingPlayerMove, force = false): void {
+    if (this.myRole === 'spectator') return;
     if (!this.socket || !this.socket.connected || !this.currentRoomId || !state) return;
     const now = performance.now();
     const elapsed = now - this.lastSendTime;
@@ -1194,6 +1257,7 @@ export class SocketService {
     checkpointIndex: number;
     distToNextCheckpoint?: number;
   }): void {
+    if (this.myRole === 'spectator') return;
     if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
     this.socket.emit('checkpoint_passed', {
       lap: payload.lap,
@@ -1210,6 +1274,7 @@ export class SocketService {
     lapTimeMs: number;
     bestLapMs: number | null;
   }): void {
+    if (this.myRole === 'spectator') return;
     if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
     this.socket.emit('lap_completed', {
       lap: payload.lap,
@@ -1227,6 +1292,7 @@ export class SocketService {
     driftScore?: number;
     driftRings?: number;
   }): void {
+    if (this.myRole === 'spectator') return;
     if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
     this.socket.emit('finish_race', {
       playerId: this.socket.id,
@@ -1241,6 +1307,7 @@ export class SocketService {
   }
 
   public sendCarConfig(carConfig: CarTuningConfig): void {
+    if (this.myRole === 'spectator') return;
     if (!this.socket || !this.socket.connected || !this.currentRoomId || !carConfig) return;
     if (this.myPlayerId && this.roomPlayersData[this.myPlayerId]) {
       this.roomPlayersData[this.myPlayerId].carConfig = { ...carConfig };
@@ -1249,6 +1316,7 @@ export class SocketService {
   }
 
   public sendHeadlights(headlightsOn: boolean): void {
+    if (this.myRole === 'spectator') return;
     if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
     const on = Boolean(headlightsOn);
     if (this.myPlayerId && this.roomPlayersData[this.myPlayerId]) {
@@ -1258,11 +1326,13 @@ export class SocketService {
   }
 
   public sendHorn(active: boolean): void {
+    if (this.myRole === 'spectator') return;
     if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
     this.socket.emit('car_horn', { active: Boolean(active) });
   }
 
   public sendNpcHit(npcId: number, pushX: number, pushZ: number, impactSpeed: number): void {
+    if (this.myRole === 'spectator') return;
     if (!this.socket || !this.socket.connected || !this.currentRoomId) return;
     this.socket.emit('npc_hit', {
       npcId,
@@ -1307,6 +1377,14 @@ export class SocketService {
 
   public getMyPlayerId(): string | null {
     return this.myPlayerId;
+  }
+
+  public getMyRole(): PlayerRole {
+    return this.myRole;
+  }
+
+  public isLocalSpectator(): boolean {
+    return this.myRole === 'spectator';
   }
 
   public getRoomHostId(): string | null {

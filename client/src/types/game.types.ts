@@ -5,6 +5,9 @@ export type RoomMode = 'FREE_ROAM' | 'RACE';
 export type RoomStatus = 'FREE_ROAM' | 'WAITING' | 'RACING' | 'FINISHED';
 export type LobbyRoomStatus = 'WAITING' | 'RACING';
 export type CameraMode = 0 | 1 | 2 | 3;
+export type PlayerRole = 'racer' | 'spectator';
+export type SpectatorViewMode = 'follow' | 'free';
+export type SpectatorWheelTarget = 'speed' | 'fov';
 export type RoomAction = 'join' | 'create';
 export type ToastType = 'join' | 'leave' | 'host';
 export type RaceEndReason = 'timeout' | 'all_finished';
@@ -16,6 +19,8 @@ export type MapId =
   | 'night_city'
   | 'endless_highway';
 
+export const MAX_RACERS_PER_ROOM = 5;
+export const MAX_SPECTATORS_PER_ROOM = 5;
 export const MIN_RACE_LAPS = 1;
 export const MAX_RACE_LAPS = 20;
 export const DEFAULT_RACE_LAPS = 3;
@@ -209,6 +214,7 @@ export interface PlayerState {
   driftScore?: number;
   driftRings?: number;
   headlightsOn?: boolean;
+  role?: PlayerRole;
   carConfig: Partial<CarTuningConfig>;
 }
 
@@ -269,6 +275,16 @@ export interface RoomInfo {
   status: RoomStatus;
   hostId: string;
   myId: string;
+  myRole?: PlayerRole;
+  racerCount?: number;
+  spectatorCount?: number;
+  maxRacers?: number;
+  maxSpectators?: number;
+  raceStartAtMs?: number | null;
+  raceEndDeadlineMs?: number | null;
+  firstFinisherId?: string | null;
+  firstFinisherName?: string | null;
+  serverNowMs?: number;
   players: Record<string, PlayerState>;
 }
 
@@ -280,6 +296,10 @@ export interface LobbyRoomSummary {
   totalLaps: number;
   playerCount: number;
   maxPlayers: number;
+  racerCount: number;
+  spectatorCount: number;
+  maxRacers: number;
+  maxSpectators: number;
   status: LobbyRoomStatus;
 }
 
@@ -370,6 +390,18 @@ export interface SpectateTarget {
   name: string;
   color: string;
   speedKmh: number;
+  rank?: number;
+}
+
+export interface SpectatorHudState {
+  isSpectatorRole: boolean;
+  isSpectating: boolean;
+  viewMode: SpectatorViewMode;
+  flySpeed: number;
+  fov: number;
+  wheelTarget: SpectatorWheelTarget;
+  isPointerLocked: boolean;
+  raceElapsedMs: number;
 }
 
 export interface RaceCountdownEndPayload {
@@ -421,6 +453,7 @@ export interface JoinRoomPayload {
   mode: RoomMode;
   mapId?: MapId;
   totalLaps?: number;
+  role?: PlayerRole;
   carConfig: CarTuningConfig;
 }
 

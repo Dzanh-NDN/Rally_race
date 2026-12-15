@@ -129,7 +129,7 @@ export class RemotePlayerManager {
   }
 
   public spawnPlayer(player: PlayerState, myId: string | null): void {
-    if (!player || !player.id || player.id === myId) return;
+    if (!player || !player.id || player.id === myId || player.role === 'spectator') return;
     if (this.socketService?.getRemotePlayerMesh(player.id)) return;
 
     this.removePlayer(player.id);
@@ -293,7 +293,7 @@ export class RemotePlayerManager {
     const myId = this.socketService.getMyPlayerId();
     const isRace = mode === 'RACE';
     return Object.values(playersMap)
-      .filter((p) => p.id !== myId && (!isRace || !p.finished))
+      .filter((p) => p.id !== myId && p.role !== 'spectator' && (!isRace || !p.finished))
       .sort((a, b) => {
         const lapsA = a.completedLaps ?? Math.max(0, (a.currentLap ?? 1) - 1);
         const lapsB = b.completedLaps ?? Math.max(0, (b.currentLap ?? 1) - 1);
@@ -327,6 +327,7 @@ export class RemotePlayerManager {
     const targets: SpectateTarget[] = [];
 
     Object.values(playersMap).forEach((p) => {
+      if (p.role === 'spectator') return;
       const isMe = p.id === myId;
       const finished = isMe ? local.finished : Boolean(p.finished);
       const currentLap = isMe ? local.currentLap : Math.max(1, p.currentLap || 1);
@@ -395,7 +396,7 @@ export class RemotePlayerManager {
         rank: 0,
       });
 
-      if (isRace && !isMe && !finished) {
+      if (!isMe && (!isRace || !finished)) {
         targets.push({
           id: p.id,
           name: p.name || 'Racer',
@@ -411,9 +412,16 @@ export class RemotePlayerManager {
       entries.sort((a, b) => b.speedKmh - a.speedKmh);
     }
 
+    const rankById = new Map<string, number>();
     entries.forEach((e, idx) => {
       e.rank = idx + 1;
+      rankById.set(e.id, e.rank);
     });
+
+    targets.forEach((t) => {
+      t.rank = rankById.get(t.id) ?? 0;
+    });
+    targets.sort((a, b) => (a.rank || 999) - (b.rank || 999));
 
     return { entries, targets };
   }

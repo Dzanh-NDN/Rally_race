@@ -505,4 +505,22 @@ export class RoomTrafficSimulation {
 
     return result;
   }
+
+  public getActiveNpcs(focusZ?: number, maxRadius = CLIENT_RADIUS_M * 2): TrafficNpcTuple[] {
+    const list: TrafficNpcTuple[] = [];
+    for (const npc of this.vehicles) {
+      if (!npc.active) continue;
+      if (typeof focusZ === 'number' && Math.abs(npc.zPos - focusZ) > maxRadius) continue;
+      list.push([
+        npc.id,
+        round2(npc.xPos),
+        round2(npc.zPos),
+        round1(npc.speed),
+        npc.colorId,
+        npc.isBraking,
+        npc.turnSignal,
+      ]);
+    }
+    return list;
+  }
 }

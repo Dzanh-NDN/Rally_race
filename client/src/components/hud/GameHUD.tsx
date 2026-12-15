@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Flag, Flame, LogOut, Settings, Wrench } from 'lucide-react';
+import { Clock, Eye, Flag, Flame, LogOut, Settings } from 'lucide-react';
 import {
   ControlMode,
   DriftNotice,
   GraphicsSettings,
   KeyBindings,
+  MAX_RACERS_PER_ROOM,
+  MAX_SPECTATORS_PER_ROOM,
   RoomInfo,
+  SpectatorHudState,
   TelemetryData,
   TransmissionMode,
 } from '../../types/game.types';
@@ -21,13 +24,13 @@ export interface GameHUDProps {
   isLobbyOpen: boolean;
   isSpectating: boolean;
   telemetry: TelemetryData;
+  spectatorHud?: SpectatorHudState;
   driftNotice?: DriftNotice | null;
   controlMode: ControlMode;
   transmissionMode: TransmissionMode;
   keyBindings: KeyBindings;
   graphics: GraphicsSettings;
   roomInfo: RoomInfo | null;
-  onOpenGarage: () => void;
   onOpenSettings: () => void;
   onOpenGraphicsSettings: () => void;
   onChangeGraphics: (partial: Partial<GraphicsSettings>) => void;
@@ -50,13 +53,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   isLobbyOpen,
   isSpectating,
   telemetry,
+  spectatorHud,
   driftNotice,
   controlMode,
   transmissionMode,
   keyBindings,
   graphics,
   roomInfo,
-  onOpenGarage,
   onOpenSettings,
   onOpenGraphicsSettings,
   onChangeGraphics,
@@ -85,7 +88,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   const pipRect = getPipMirrorRect(viewportSize.width, viewportSize.height);
 
-  const playerCount = roomInfo ? Object.keys(roomInfo.players || {}).length : 0;
+  const playersList = roomInfo ? Object.values(roomInfo.players || {}) : [];
+  const racerCount =
+    roomInfo?.racerCount ?? playersList.filter((p) => p.role !== 'spectator').length;
+  const spectatorCount =
+    roomInfo?.spectatorCount ?? playersList.filter((p) => p.role === 'spectator').length;
+  const maxRacers = roomInfo?.maxRacers ?? MAX_RACERS_PER_ROOM;
+  const maxSpectators = roomInfo?.maxSpectators ?? MAX_SPECTATORS_PER_ROOM;
   const isRaceMode = roomInfo?.mode === 'RACE';
   const modeLabel = isRaceMode ? 'ĐUA' : 'TỰ DO';
 
@@ -118,12 +127,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     <>
       {!isGarageOpen && (
         <div className="top-actions" onMouseDown={(e) => e.stopPropagation()}>
-          {!isLobbyOpen && (
-            <button type="button" className="hud-action-btn garage" onClick={onOpenGarage}>
-              <Wrench size={14} />
-              <span>GARAGE (Tab)</span>
-            </button>
-          )}
           <GraphicsQuickMenu
             graphics={graphics}
             onChangeGraphics={onChangeGraphics}
@@ -137,6 +140,38 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <LogOut size={14} />
             <span>Thoát phòng</span>
           </button>
+        </div>
+      )}
+
+      {!isLobbyOpen && !isGarageOpen && isSpectating && (
+        <div className="spectator-match-card" aria-live="polite">
+          <div className="spectator-match-head">
+            <span className="spectator-role-pill">
+              <Eye size={12} />
+              <span>{spectatorHud?.isSpectatorRole ? 'KHÁN GIẢ' : 'THEO DÕI'}</span>
+            </span>
+            {roomInfo && (
+              <span className="spectator-room-code tabular-nums">
+                {modeLabel} · {roomInfo.roomId}
+              </span>
+            )}
+          </div>
+          <div className="spectator-match-timer tabular-nums">
+            <Clock size={14} />
+            <span>THỜI GIAN TRẬN:</span>
+            <strong>{formatLapClock(spectatorHud?.raceElapsedMs)}</strong>
+          </div>
+          {roomInfo && (
+            <div className="spectator-match-counts tabular-nums">
+              <span>
+                Tay đua {racerCount}/{maxRacers}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Khán giả {spectatorCount}/{maxSpectators}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -245,7 +280,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <span className={`lock-status-label ${lockClass}`}>{lockLabel}</span>
               {roomInfo && (
                 <span className="room-meta-text tabular-nums">
-                  PHÒNG {modeLabel}: {roomInfo.roomId} ({playerCount}/5)
+                  PHÒNG {modeLabel}: {roomInfo.roomId} ({racerCount}/{maxRacers} tay đua
+                  {spectatorCount > 0 ? ` · ${spectatorCount} xem` : ''})
                 </span>
               )}
             </div>
@@ -281,7 +317,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               · <b>{handbrakeKey}</b>: Drift · <b>{cameraKey}</b>: Góc nhìn (
               <span>{telemetry.camName}</span>) · <b>{headlightsKey}</b>: Đèn pha (
               <span>{telemetry.headlightsOn ? 'Bật' : 'Tắt'}</span>) · <b>{hornKey}</b>: Còi ·{' '}
-              <b>Tab</b>: Garage · <b>{resetCarKey}</b>: Cứu hộ
+              <b>{resetCarKey}</b>: Cứu hộ
             </div>
           </div>
 

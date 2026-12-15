@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Crown,
+  Eye,
   Flag,
   Gauge,
   KeyRound,
@@ -22,8 +23,11 @@ import {
   LobbyRoomSummary,
   MAP_CATALOG,
   MAX_RACE_LAPS,
+  MAX_RACERS_PER_ROOM,
+  MAX_SPECTATORS_PER_ROOM,
   MIN_RACE_LAPS,
   MapId,
+  PlayerRole,
   RoomAction,
   RoomMode,
   getMapLabel,
@@ -72,6 +76,7 @@ export interface MainMenuProps {
     mode: RoomMode;
     mapId?: MapId;
     totalLaps?: number;
+    role?: PlayerRole;
   }) => void;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
@@ -192,12 +197,18 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   };
 
   const handleJoinListedRoom = (room: LobbyRoomSummary) => {
-    const isFull = room.playerCount >= room.maxPlayers;
+    const racerCount = room.racerCount ?? room.playerCount;
+    const maxRacers = room.maxRacers ?? room.maxPlayers ?? MAX_RACERS_PER_ROOM;
+    const spectatorCount = room.spectatorCount ?? 0;
+    const maxSpectators = room.maxSpectators ?? MAX_SPECTATORS_PER_ROOM;
     const isRacing = room.status === 'RACING';
-    if (isFull || isRacing || isLoading) return;
+    const canJoinRacer = !isRacing && racerCount < maxRacers;
+    const canJoinSpectator = spectatorCount < maxSpectators;
+    if ((!canJoinRacer && !canJoinSpectator) || isLoading) return;
 
     setLocalError('');
     const finalName = preparePlayerName();
+    const preferredRole: PlayerRole = isRacing || !canJoinRacer ? 'spectator' : 'racer';
 
     onSubmit({
       action: 'join',
@@ -205,6 +216,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       roomId: room.roomId,
       mode: room.mode,
       mapId: room.mapId,
+      role: preferredRole,
     });
   };
 
@@ -263,7 +275,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           <div className="login-kicker">
             <span>Multiplayer Rally</span>
             <span aria-hidden="true">·</span>
-            <span className="tabular-nums">Tối đa 5 tay đua</span>
+            <span className="tabular-nums">Tối đa 5 tay đua · 5 khán giả</span>
           </div>
           <h1>ĐÈO NÚI RALLY 3D</h1>
           <p>Tham gia phòng đang hoạt động hoặc tạo phòng mới với chế độ bạn muốn.</p>
@@ -338,11 +350,26 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             ) : (
               <ul className="rooms-list">
                 {rooms.map((room) => {
-                  const isFull = room.playerCount >= room.maxPlayers;
+                  const racerCount = room.racerCount ?? room.playerCount;
+                  const maxRacers = room.maxRacers ?? room.maxPlayers ?? MAX_RACERS_PER_ROOM;
+                  const spectatorCount = room.spectatorCount ?? 0;
+                  const maxSpectators = room.maxSpectators ?? MAX_SPECTATORS_PER_ROOM;
                   const isRacing = room.status === 'RACING';
-                  const isDisabled = isFull || isRacing || isLoading;
+                  const canJoinRacer = !isRacing && racerCount < maxRacers;
+                  const canJoinSpectator = spectatorCount < maxSpectators;
+                  const canJoin = isRacing ? canJoinSpectator : canJoinRacer || canJoinSpectator;
+                  const isDisabled = !canJoin || isLoading;
                   const modeLabel = room.mode === 'RACE' ? 'Đua tranh hạng' : 'Chạy tự do';
                   const statusLabel = isRacing ? 'Đang đua' : 'Đang chờ';
+                  const buttonLabel = isRacing
+                    ? canJoinSpectator
+                      ? 'Xem trực tiếp'
+                      : 'Đủ khán giả'
+                    : canJoinRacer
+                      ? 'Tham gia'
+                      : canJoinSpectator
+                        ? 'Vào xem'
+                        : 'Đã đầy';
 
                   return (
                     <li key={room.roomId} className="room-card">
@@ -368,7 +395,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                           <span className="room-meta-chip tabular-nums">
                             <Users size={11} />
                             <span>
-                              {room.playerCount}/{room.maxPlayers}
+                              {racerCount}/{maxRacers} tay đua
+                            </span>
+                          </span>
+                          <span className="room-meta-chip spectator tabular-nums">
+                            <Eye size={11} />
+                            <span>
+                              {spectatorCount}/{maxSpectators} khán giả
                             </span>
                           </span>
                           <span
@@ -380,11 +413,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       </div>
                       <button
                         type="button"
-                        className="room-join-btn"
+                        className={`room-join-btn ${isRacing && canJoinSpectator ? 'spectate' : ''}`}
                         disabled={isDisabled}
                         onClick={() => handleJoinListedRoom(room)}
                       >
-                        {isRacing ? 'Đang đua' : isFull ? 'Đã đầy' : 'Tham gia'}
+                        {buttonLabel}
                       </button>
                     </li>
                   );

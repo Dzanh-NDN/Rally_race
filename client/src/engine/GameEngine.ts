@@ -16,12 +16,16 @@ import {
   MapId,
   getMapLabel,
   normalizeMapId,
+  PlayerRole,
   RACE_CHECKPOINT_COUNT,
   RACE_FINISH_COUNTDOWN_SECONDS,
   RaceEndReason,
   RoomInfo,
   RoomMode,
   SpectateTarget,
+  SpectatorHudState,
+  SpectatorViewMode,
+  SpectatorWheelTarget,
   TelemetryData,
   ToastType,
   TransmissionMode,
@@ -80,6 +84,8 @@ export interface GameEngineCallbacks {
   onAdminStateChange?: (partial: Partial<AdminState>) => void;
   onLeaderboardChange?: (entries: LeaderboardEntry[]) => void;
   onSpectateTargetsChange?: (targets: SpectateTarget[], activeId: string | null) => void;
+  onSpectatorHudChange?: (state: SpectatorHudState) => void;
+  onRoleError?: (message: string) => void;
   onToggleLeaderboard?: () => void;
   onDriftNotice?: (notice: Omit<DriftNotice, 'id'>) => void;
   onRaceFinished?: () => void;
@@ -265,8 +271,11 @@ export class GameEngine {
   private destroyed = false;
   private lastTelemetryTime = 0;
   private lastLeaderboardTime = 0;
+  private lastSpectatorHudTime = 0;
   private carConfigSyncTimer: number | null = null;
   private latestTelemetry: TelemetryData;
+  private wheelTarget: SpectatorWheelTarget = 'speed';
+  private raceStartPerfMs: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
 
   constructor(container: HTMLElement, callbacks: GameEngineCallbacks = {}) {
@@ -406,6 +415,7 @@ export class GameEngine {
       raceLapFinished: false,
       raceEnded: false,
       raceStatus: 'IDLE',
+      isSpectatorRole: false,
       carState: this.carCtrl.state,
       onSyncNeeded: () => this.syncLeaderboardAndSpectate(),
     };
@@ -444,6 +454,8 @@ export class GameEngine {
       },
     });
 
+    this.cameraController.computeWorldBounds(this.world);
+
     this.inputManager = new InputManager({
       canvas: this.renderer.domElement,
       camera: this.camera,
@@ -451,11 +463,13 @@ export class GameEngine {
       getSurfaceInfo: (x, z) => this.world.getSurfaceInfo(x, z, this.surfaceInfoPool),
       isControlLocked: () =>
         this.phase !== 'racing' ||
+        this.isSpectatorRole() ||
         this.cameraController.getSpectateTargetId() !== null ||
         this.raceLapState.finished ||
         this.raceEnded,
-      isSpectating: () =>
-        this.phase === 'racing' && this.cameraController.getSpectateTargetId() !== null,
+      isSpectating: () => this.isSpectatingActive(),
+      canOpenGarage: () =>
+        this.phase === 'menu' || (this.phase === 'lobby' && !this.isSpectatorRole()),
       isGarageOpen: () => this.garageOpen,
       isSettingsOpen: () => this.settingsOpen,
       onOpenSettings: () => this.setSettingsOpen(true),
@@ -466,6 +480,7 @@ export class GameEngine {
       onShiftUp: () => {
         if (
           this.phase === 'racing' &&
+          !this.isSpectatorRole() &&
           !this.cameraController.getSpectateTargetId() &&
           !this.raceLapState.finished &&
           !this.raceEnded
@@ -476,6 +491,7 @@ export class GameEngine {
       onShiftDown: () => {
         if (
           this.phase === 'racing' &&
+          !this.isSpectatorRole() &&
           !this.cameraController.getSpectateTargetId() &&
           !this.raceLapState.finished &&
           !this.raceEnded
@@ -492,12 +508,14 @@ export class GameEngine {
       onPointerLockChange: (locked) => {
         this.latestTelemetry.isPointerLocked = locked;
         this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
+        this.emitSpectatorHud(true);
       },
       onToggleLeaderboard: () => {
         this.callbacks.onToggleLeaderboard?.();
       },
       canUseAccessoryControls: () =>
         (this.phase === 'racing' || this.phase === 'countdown') &&
+        !this.isSpectatorRole() &&
         this.cameraController.getSpectateTargetId() === null &&
         !this.raceLapState.finished &&
         !this.raceEnded &&
@@ -515,22 +533,61 @@ export class GameEngine {
         this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
         this.socketService.sendHorn(active);
       },
+      onToggleSpectatorViewMode: () => {
+        this.toggleSpectatorViewMode();
+      },
+      onSpectatePrev: () => {
+        if (this.cameraController.getSpectatorViewMode() === 'follow') {
+          this.stepSpectateTarget(-1);
+        }
+      },
+      onSpectateNext: () => {
+        if (this.cameraController.getSpectatorViewMode() === 'follow') {
+          this.stepSpectateTarget(1);
+        }
+      },
+      onSpectatorLookDelta: (dx, dy) => {
+        this.cameraController.addSpectatorLookDelta(dx, dy);
+      },
+      onSpectatorWheel: (deltaY) => {
+        this.handleSpectatorWheel(deltaY);
+      },
+      onToggleSpectatorWheelTarget: () => {
+        this.toggleSpectatorWheelTarget();
+      },
     });
     this.cameraController.setInputManager(this.inputManager);
 
     this.socketService = new SocketService(this.scene, this.world, {
-      onRoomJoined: ({ roomId, mode, mapId, totalLaps, status, hostId, myId, playerName, players }) => {
+      onRoomJoined: ({
+        roomId,
+        mode,
+        mapId,
+        totalLaps,
+        status,
+        hostId,
+        myId,
+        myRole,
+        raceStartAtMs,
+        raceEndDeadlineMs,
+        firstFinisherId,
+        firstFinisherName,
+        serverNowMs,
+        playerName,
+        players,
+      }) => {
         this.callbacks.onJoinLoadingChange?.(false);
         this.callbacks.onClearToasts?.();
         const resolvedLaps = clampRaceLaps(totalLaps, DEFAULT_RACE_LAPS);
+        const resolvedRole: PlayerRole = myRole === 'spectator' ? 'spectator' : 'racer';
         this.raceLapState.totalLaps = resolvedLaps;
         this.resetRaceLapState();
         this.stopRaceEndCountdown();
         this.raceEnded = false;
         this.finalRaceResults = null;
+        this.raceStartPerfMs = null;
         this.cameraController.resetSpectateState(true);
         this.raceStatus = 'IDLE';
-        this.carCtrl.car.visible = true;
 
         const resolvedMapId = normalizeMapId(mapId);
         this.rebuildWorld(resolvedMapId);
@@ -543,6 +600,12 @@ export class GameEngine {
           status,
           hostId,
           myId,
+          myRole: resolvedRole,
+          raceStartAtMs,
+          raceEndDeadlineMs,
+          firstFinisherId,
+          firstFinisherName,
+          serverNowMs,
           players,
         };
         this.roomInfo = info;
@@ -554,32 +617,91 @@ export class GameEngine {
         this.latestTelemetry.bestLapMs = null;
         this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
         this.callbacks.onRoomInfoChange?.(info);
-        this.callbacks.onToast?.(`${playerName} đã vào phòng`, 'join');
+        this.callbacks.onToast?.(
+          resolvedRole === 'spectator'
+            ? `👁️ ${playerName} đã vào phòng (Khán giả)`
+            : `${playerName} đã vào phòng`,
+          'join'
+        );
 
-        this.carCtrl.teleportTo(this.world.getFreeRoamSpawn());
+        const spawn = this.world.getFreeRoamSpawn();
+        this.carCtrl.teleportTo(spawn);
+        this.carCtrl.car.visible = resolvedRole !== 'spectator';
         this.world.updateDynamicWorld?.(this.carCtrl.car.position.x, this.carCtrl.car.position.z);
+
+        const refServerMs = typeof serverNowMs === 'number' ? serverNowMs : Date.now();
+        if (typeof raceStartAtMs === 'number' && refServerMs >= raceStartAtMs) {
+          this.raceStartPerfMs = performance.now() - Math.max(0, refServerMs - raceStartAtMs);
+        }
+
         if (mode === 'RACE' && status === 'WAITING') {
           this.setPhase('lobby');
+        } else if (resolvedRole === 'spectator') {
+          this.setGarageOpen(false, false);
+          this.cameraController.setSpectatorViewMode('follow');
+          if (typeof raceStartAtMs === 'number' && refServerMs < raceStartAtMs) {
+            const remSec = Math.max(1, Math.ceil((raceStartAtMs - refServerMs) / 1000));
+            this.raceStatus = 'COUNTDOWN';
+            this.startCountdown(remSec);
+          } else {
+            this.raceStatus = 'RACING';
+            this.clock.getDelta();
+            this.setPhase('racing');
+          }
+          if (typeof raceEndDeadlineMs === 'number' && firstFinisherId) {
+            const remEndSec = Math.max(1, Math.ceil((raceEndDeadlineMs - refServerMs) / 1000));
+            this.startRaceEndCountdown(firstFinisherId, firstFinisherName || 'Tay đua', remEndSec);
+          }
+          const activeIds = this.remotePlayerManager.getActiveSpectateIds(mode);
+          if (activeIds.length > 0) {
+            this.cameraController.setMode(0);
+            this.cameraController.applySpectateTarget(activeIds[0], this.getSpectateContext());
+          } else {
+            this.cameraController.setSpectatorViewMode('free');
+            this.cameraController.setFreeCamPose(
+              spawn.x,
+              spawn.y + 16,
+              spawn.z - 22,
+              spawn.yaw,
+              -0.25
+            );
+          }
+          this.callbacks.onToast?.('👁️ Đang xem trực tiếp trận đấu (Khán giả)', 'host');
         } else {
           this.setPhase('racing');
           this.clock.getDelta();
           this.cameraController.updateFollowCamera(true, 0, this.carCtrl.state, null, 0);
         }
         this.syncLeaderboardAndSpectate();
+        this.emitSpectatorHud(true);
       },
       onRoomUpdated: (info) => {
         this.roomInfo = info;
+        if (this.phase === 'lobby') {
+          this.carCtrl.car.visible = info.myRole !== 'spectator';
+          if (info.myRole === 'spectator' && this.garageOpen) {
+            this.setGarageOpen(false, false);
+          }
+        }
         this.callbacks.onRoomInfoChange?.(info);
         this.syncLeaderboardAndSpectate();
+        this.emitSpectatorHud(true);
       },
       onPlayerJoined: ({ playerName }) => {
         this.callbacks.onToast?.(`${playerName} đã vào phòng`, 'join');
       },
       onPlayerLeft: ({ playerId, playerName, newHostName }) => {
         if (this.cameraController.getSpectateTargetId() === playerId) {
-          if (this.raceLapState.finished && !this.raceEnded) {
+          if (this.isSpectatorRole() || (this.raceLapState.finished && !this.raceEnded)) {
             const nextIds = this.remotePlayerManager.getActiveSpectateIds(this.roomInfo?.mode);
-            this.cameraController.applySpectateTarget(nextIds[0] || null, this.getSpectateContext());
+            if (nextIds.length > 0) {
+              this.cameraController.applySpectateTarget(nextIds[0], this.getSpectateContext());
+            } else if (this.isSpectatorRole()) {
+              this.cameraController.applySpectateTarget(null, this.getSpectateContext());
+              this.setSpectatorViewMode('free');
+            } else {
+              this.cameraController.applySpectateTarget(null, this.getSpectateContext());
+            }
           } else {
             this.cameraController.applySpectateTarget(null, this.getSpectateContext());
           }
@@ -598,6 +720,25 @@ export class GameEngine {
           this.roomInfo?.totalLaps ?? DEFAULT_RACE_LAPS
         );
         this.raceStatus = 'COUNTDOWN';
+        this.raceStartPerfMs = null;
+
+        if (this.isSpectatorRole()) {
+          this.carCtrl.car.visible = false;
+          this.cameraController.setSpectatorViewMode('follow');
+          this.cameraController.setMode(0);
+          const activeIds = this.remotePlayerManager.getActiveSpectateIds(this.roomInfo?.mode);
+          if (activeIds.length > 0) {
+            this.cameraController.applySpectateTarget(activeIds[0], this.getSpectateContext());
+          } else {
+            const sp = this.world.getFreeRoamSpawn();
+            this.cameraController.setSpectatorViewMode('free');
+            this.cameraController.setFreeCamPose(sp.x, sp.y + 16, sp.z - 22, sp.yaw, -0.25);
+          }
+          this.startCountdown(countdownSec);
+          this.emitSpectatorHud(true);
+          return;
+        }
+
         this.placeCarAtGridSlot(mySlot);
         const car = this.carCtrl.car;
         this.socketService.sendPlayerState(
@@ -630,7 +771,14 @@ export class GameEngine {
         this.remotePlayerManager.setPlayerFinished(playerId, true);
         if (this.cameraController.getSpectateTargetId() === playerId) {
           const nextIds = this.remotePlayerManager.getActiveSpectateIds(this.roomInfo?.mode);
-          this.cameraController.applySpectateTarget(nextIds[0] || null, this.getSpectateContext());
+          if (nextIds.length > 0) {
+            this.cameraController.applySpectateTarget(nextIds[0], this.getSpectateContext());
+          } else if (this.isSpectatorRole()) {
+            this.cameraController.applySpectateTarget(null, this.getSpectateContext());
+            this.setSpectatorViewMode('free');
+          } else {
+            this.cameraController.applySpectateTarget(null, this.getSpectateContext());
+          }
         }
         this.syncLeaderboardAndSpectate();
       },
@@ -686,6 +834,7 @@ export class GameEngine {
 
         this.callbacks.onLeaderboardChange?.(this.finalRaceResults);
         this.callbacks.onSpectateTargetsChange?.([], null);
+        this.emitSpectatorHud(true);
         this.callbacks.onRaceEnded?.({
           reason: payload.reason,
           mapId: normalizeMapId(payload.mapId || this.currentMapId),
@@ -706,15 +855,19 @@ export class GameEngine {
         this.raceLapState.totalLaps = clampRaceLaps(info.totalLaps, DEFAULT_RACE_LAPS);
         this.resetPlayerRaceState();
         this.raceStatus = 'IDLE';
+        this.raceStartPerfMs = null;
         this.callbacks.onRoomInfoChange?.(info);
         this.carCtrl.teleportTo(this.world.getFreeRoamSpawn());
+        this.carCtrl.car.visible = info.myRole !== 'spectator';
         this.inputManager.resetSteer();
         this.setPhase('lobby');
         this.syncLeaderboardAndSpectate();
+        this.emitSpectatorHud(true);
       },
       onJoinError: (message) => {
         this.callbacks.onJoinLoadingChange?.(false);
         this.raceStatus = 'IDLE';
+        this.raceStartPerfMs = null;
         this.cameraController.resetSpectateState(true);
         this.resetRaceLapState();
         this.stopRaceEndCountdown();
@@ -726,14 +879,19 @@ export class GameEngine {
         this.roomInfo = null;
         this.callbacks.onRoomInfoChange?.(null);
         this.setPhase('menu');
+        this.emitSpectatorHud(true);
         this.callbacks.onJoinError?.(message);
+      },
+      onRoleError: (message) => {
+        this.callbacks.onRoleError?.(message);
+        this.callbacks.onToast?.(message, 'leave');
       },
       onAdminAuthChange: (unlocked, error) => {
         this.callbacks.onAdminAuthChange?.(unlocked, error);
       },
       onRemoteHorn: (playerId, active) => {
         const mesh = this.remotePlayerManager.getPlayerMesh(playerId);
-        const dist = mesh ? this.carCtrl.car.position.distanceTo(mesh.position) : 25;
+        const dist = mesh ? this.camera.position.distanceTo(mesh.position) : 25;
         this.sound.setRemoteHorn(playerId, active, dist);
       },
       onTrafficUpdate: (npcs) => {
@@ -767,11 +925,53 @@ export class GameEngine {
     }
   }
 
+  private isSpectatorRole(): boolean {
+    return this.socketService.isLocalSpectator();
+  }
+
+  private isSpectatingActive(): boolean {
+    return (
+      (this.phase === 'racing' || this.phase === 'countdown') &&
+      !this.raceEnded &&
+      (this.isSpectatorRole() || this.cameraController.getSpectateTargetId() !== null)
+    );
+  }
+
+  private getSpectateTargetSpeedKmh(playerId: string | null): number {
+    if (!playerId) return 0;
+    const snap = this.socketService.getRoomPlayersSnapshot();
+    const p = snap[playerId];
+    return p ? Math.abs(Math.round((p.speed || 0) * 3.6)) : 0;
+  }
+
+  private emitSpectatorHud(force = false): void {
+    const now = performance.now();
+    if (!force && now - this.lastSpectatorHudTime < 120) return;
+    this.lastSpectatorHudTime = now;
+    const isSpecRole = this.isSpectatorRole();
+    const isSpecActive = this.isSpectatingActive();
+    const raceElapsedMs =
+      this.raceStartPerfMs !== null && (this.raceStatus === 'RACING' || this.phase === 'racing')
+        ? Math.max(0, Math.round(now - this.raceStartPerfMs))
+        : 0;
+    this.callbacks.onSpectatorHudChange?.({
+      isSpectatorRole: isSpecRole,
+      isSpectating: isSpecActive,
+      viewMode: this.cameraController.getSpectatorViewMode(),
+      flySpeed: this.cameraController.getFreeCamSpeed(),
+      fov: this.cameraController.getFreeCamFov(),
+      wheelTarget: this.wheelTarget,
+      isPointerLocked: this.inputManager.isPointerLocked(),
+      raceElapsedMs,
+    });
+  }
+
   private getSpectateContext(): SpectateContext {
     this.spectateCtxPool.mode = this.roomInfo?.mode;
     this.spectateCtxPool.raceLapFinished = this.raceLapState.finished;
     this.spectateCtxPool.raceEnded = this.raceEnded;
     this.spectateCtxPool.raceStatus = this.raceStatus;
+    this.spectateCtxPool.isSpectatorRole = this.isSpectatorRole();
     this.spectateCtxPool.carState = this.carCtrl.state;
     return this.spectateCtxPool;
   }
@@ -839,6 +1039,7 @@ export class GameEngine {
       (this.phase === 'racing' || this.phase === 'countdown') &&
       !this.garageOpen &&
       !this.settingsOpen &&
+      !this.isSpectatorRole() &&
       !this.raceLapState.finished &&
       !this.raceEnded &&
       this.cameraController.getSpectateTargetId() === null
@@ -966,6 +1167,7 @@ export class GameEngine {
     this.currentMapId = nextMapId;
     this.carCtrl.setWorld(this.world);
     this.remotePlayerManager.setWorld(this.world);
+    this.cameraController.computeWorldBounds(this.world);
     this.driftRingManager.attachWorld(this.scene, this.world);
     this.trafficManager.setEnabled(nextMapId === 'endless_highway');
     this.applyMapAtmosphere();
@@ -979,6 +1181,7 @@ export class GameEngine {
       this.inputManager.releasePointerLock();
     }
     this.callbacks.onPhaseChange?.(nextPhase);
+    this.emitSpectatorHud(true);
   }
 
   private resetRaceLapState(): void {
@@ -1247,12 +1450,22 @@ export class GameEngine {
     this.raceEnded = false;
     this.cameraController.setFinishViewCenter(null);
     this.cameraController.setFinishedAt(null);
+    const nowPerf = performance.now();
+    this.raceStartPerfMs = nowPerf;
+
+    if (this.isSpectatorRole()) {
+      this.carCtrl.car.visible = false;
+      this.raceLapState.active = false;
+      this.updateCheckpointGateVisual();
+      this.emitSpectatorHud(true);
+      return;
+    }
+
     this.carCtrl.car.visible = true;
 
     const lap = this.raceLapState;
     const car = this.carCtrl.car;
     const info = this.world.getClosestRoadInfo(car.position.x, car.position.z);
-    const nowPerf = performance.now();
     lap.active = true;
     lap.finished = false;
     lap.totalLaps = clampRaceLaps(
@@ -1632,13 +1845,18 @@ export class GameEngine {
       !this.cameraController.isSpectateAllowed(
         this.roomInfo?.mode,
         this.raceLapState.finished,
-        this.raceEnded
+        this.raceEnded,
+        this.isSpectatorRole()
       )
     ) {
       this.cameraController.clearSpectate(this.getSpectateContext());
     }
 
     const activeSpectateId = this.cameraController.getSpectateTargetId();
+    const isSpecRole = this.isSpectatorRole();
+    const isFreeCamMode =
+      this.cameraController.getSpectatorViewMode() === 'free' &&
+      this.isSpectatingActive();
 
     if (this.phase === 'menu' || this.phase === 'lobby') {
       this.cameraController.updateOrbitCamera(dt, 0.25);
@@ -1651,40 +1869,90 @@ export class GameEngine {
       dp.isDriftingNow = false;
       dp.canCollect = false;
       this.driftRingManager.update(dp);
-      this.trafficManager.update(dt, this.carCtrl, false);
+      this.trafficManager.update(dt, this.carCtrl, false, !isSpecRole);
     } else if (this.phase === 'countdown') {
-      this.cameraController.updateFollowCamera(false, dt, this.carCtrl.state, null, 0);
-      this.latestTelemetry.isInTheZone = false;
-      const ep = this.engineSoundParamsPool;
-      ep.rpm = 1000;
-      ep.speedKmh = 0;
-      ep.throttle = 0;
-      ep.active = true;
-      ep.isInTheZone = false;
-      this.sound.updateEngine(ep);
-      this.screechSoundParamsPool.active = false;
-      this.screechSoundParamsPool.isInTheZone = false;
-      this.sound.updateScreech(this.screechSoundParamsPool);
-      const dp = this.driftUpdateParamsPool;
-      dp.dt = dt;
-      dp.prevCarX = this.carCtrl.car.position.x;
-      dp.prevCarZ = this.carCtrl.car.position.z;
-      dp.carPos = this.carCtrl.car.position;
-      dp.isDriftingNow = false;
-      dp.canCollect = false;
-      this.driftRingManager.update(dp);
-      this.trafficManager.update(dt, this.carCtrl, false);
+      if (isSpecRole) {
+        this.latestTelemetry.isInTheZone = false;
+        this.sound.stopDrivingSounds();
+        if (!this.settingsOpen && isFreeCamMode) {
+          const camPos = this.cameraController.updateFreeCam(
+            dt,
+            this.inputManager.getSpectatorMoveInputs()
+          );
+          this.world.updateDynamicWorld?.(camPos.x, camPos.z);
+        } else if (activeSpectateId) {
+          this.cameraController.updateSpectating(
+            dt,
+            this.getSpectateContext(),
+            this.getSpectateTargetSpeedKmh(activeSpectateId)
+          );
+        } else {
+          const nextIds = this.remotePlayerManager.getActiveSpectateIds(this.roomInfo?.mode);
+          if (nextIds.length > 0) {
+            this.cameraController.applySpectateTarget(nextIds[0], this.getSpectateContext());
+          } else {
+            this.cameraController.updateOrbitCamera(dt, 0.2);
+          }
+        }
+        this.trafficManager.update(dt, this.carCtrl, false, false);
+      } else {
+        this.cameraController.updateFollowCamera(false, dt, this.carCtrl.state, null, 0);
+        this.latestTelemetry.isInTheZone = false;
+        const ep = this.engineSoundParamsPool;
+        ep.rpm = 1000;
+        ep.speedKmh = 0;
+        ep.throttle = 0;
+        ep.active = true;
+        ep.isInTheZone = false;
+        this.sound.updateEngine(ep);
+        this.screechSoundParamsPool.active = false;
+        this.screechSoundParamsPool.isInTheZone = false;
+        this.sound.updateScreech(this.screechSoundParamsPool);
+        const dp = this.driftUpdateParamsPool;
+        dp.dt = dt;
+        dp.prevCarX = this.carCtrl.car.position.x;
+        dp.prevCarZ = this.carCtrl.car.position.z;
+        dp.carPos = this.carCtrl.car.position;
+        dp.isDriftingNow = false;
+        dp.canCollect = false;
+        this.driftRingManager.update(dp);
+        this.trafficManager.update(dt, this.carCtrl, false, true);
+      }
     } else if (this.garageOpen || this.settingsOpen) {
       this.latestTelemetry.isInTheZone = false;
       if (this.garageOpen) {
         this.cameraController.updateOrbitCamera(dt, 0.48);
       }
       this.sound.stopDrivingSounds();
-      this.trafficManager.update(dt, this.carCtrl, false);
-    } else if (activeSpectateId) {
+      this.trafficManager.update(dt, this.carCtrl, false, false);
+    } else if (isSpecRole || activeSpectateId) {
       this.latestTelemetry.isInTheZone = false;
-      this.cameraController.updateSpectating(dt, this.getSpectateContext());
       this.sound.stopDrivingSounds();
+      if (isFreeCamMode) {
+        const camPos = this.cameraController.updateFreeCam(
+          dt,
+          this.inputManager.getSpectatorMoveInputs()
+        );
+        this.world.updateDynamicWorld?.(camPos.x, camPos.z);
+      } else if (activeSpectateId) {
+        this.cameraController.updateSpectating(
+          dt,
+          this.getSpectateContext(),
+          this.getSpectateTargetSpeedKmh(activeSpectateId)
+        );
+      } else if (isSpecRole) {
+        const nextIds = this.remotePlayerManager.getActiveSpectateIds(this.roomInfo?.mode);
+        if (nextIds.length > 0) {
+          this.cameraController.applySpectateTarget(nextIds[0], this.getSpectateContext());
+        } else {
+          this.cameraController.setSpectatorViewMode('free');
+          const camPos = this.cameraController.updateFreeCam(
+            dt,
+            this.inputManager.getSpectatorMoveInputs()
+          );
+          this.world.updateDynamicWorld?.(camPos.x, camPos.z);
+        }
+      }
       const dp = this.driftUpdateParamsPool;
       dp.dt = dt;
       dp.prevCarX = this.carCtrl.car.position.x;
@@ -1693,7 +1961,7 @@ export class GameEngine {
       dp.isDriftingNow = false;
       dp.canCollect = false;
       this.driftRingManager.update(dp);
-      this.trafficManager.update(dt, this.carCtrl, false);
+      this.trafficManager.update(dt, this.carCtrl, false, false);
     } else if (this.raceLapState.finished || this.raceEnded) {
       this.latestTelemetry.isInTheZone = false;
       this.sound.stopDrivingSounds();
@@ -1703,7 +1971,7 @@ export class GameEngine {
       } else {
         this.cameraController.updateOrbitCamera(dt, 0.22);
       }
-      this.trafficManager.update(dt, this.carCtrl, false);
+      this.trafficManager.update(dt, this.carCtrl, false, false);
     } else {
       const prevCarX = this.carCtrl.car.position.x;
       const prevCarZ = this.carCtrl.car.position.z;
@@ -1836,20 +2104,22 @@ export class GameEngine {
       }
     }
 
-    const spectateMesh = activeSpectateId
-      ? this.remotePlayerManager.getPlayerMesh(activeSpectateId)
-      : null;
+    const spectateMesh =
+      !isFreeCamMode && activeSpectateId
+        ? this.remotePlayerManager.getPlayerMesh(activeSpectateId)
+        : null;
     if (spectateMesh) {
       this.world.updateDynamicWorld?.(spectateMesh.position.x, spectateMesh.position.z);
     }
 
     this.remotePlayerManager.update(dt);
     const activeRemoteHorns = this.sound.getActiveRemoteHornIds();
+    const audioRefPos = isSpecRole || activeSpectateId ? this.camera.position : this.carCtrl.car.position;
     for (let i = 0; i < activeRemoteHorns.length; i++) {
       const pid = activeRemoteHorns[i];
       const mesh = this.remotePlayerManager.getPlayerMesh(pid);
       if (mesh) {
-        this.sound.updateRemoteHornDistance(pid, this.carCtrl.car.position.distanceTo(mesh.position));
+        this.sound.updateRemoteHornDistance(pid, audioRefPos.distanceTo(mesh.position));
       } else {
         this.sound.clearRemoteHorn(pid);
       }
@@ -1858,6 +2128,9 @@ export class GameEngine {
     if (this.roomInfo && nowMs - this.lastLeaderboardTime >= LEADERBOARD_INTERVAL_MS) {
       this.lastLeaderboardTime = nowMs;
       this.syncLeaderboardAndSpectate();
+    }
+    if (this.isSpectatingActive()) {
+      this.emitSpectatorHud(false);
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -1918,6 +2191,7 @@ export class GameEngine {
     mode: RoomMode;
     mapId?: MapId;
     totalLaps?: number;
+    role?: PlayerRole;
   }): void {
     this.sound.unlock();
     this.callbacks.onJoinLoadingChange?.(true);
@@ -1926,6 +2200,11 @@ export class GameEngine {
       carConfig: { ...this.currentTuning },
       headlightsOn: this.carCtrl.getHeadlightsOn(),
     });
+  }
+
+  public switchRole(role?: PlayerRole): void {
+    this.sound.unlock();
+    this.socketService.switchRole(role);
   }
 
   public startRace(): void {
@@ -1945,6 +2224,7 @@ export class GameEngine {
     this.stopRaceEndCountdown();
     this.raceEnded = false;
     this.finalRaceResults = null;
+    this.raceStartPerfMs = null;
     this.setGarageOpen(false);
     this.setSettingsOpen(false);
     this.raceStatus = 'IDLE';
@@ -1964,6 +2244,7 @@ export class GameEngine {
     this.callbacks.onClearToasts?.();
     this.callbacks.onLeaderboardChange?.([]);
     this.callbacks.onSpectateTargetsChange?.([], null);
+    this.emitSpectatorHud(true);
 
     this.latestTelemetry = {
       speedKmh: 0,
@@ -2020,8 +2301,8 @@ export class GameEngine {
 
   public setGarageOpen(open: boolean, requestLock = true): void {
     if (open) {
-      if (this.phase === 'countdown') return;
-      if (this.phase === 'racing' && (this.raceLapState.finished || this.raceEnded)) return;
+      if (this.phase === 'countdown' || this.phase === 'racing') return;
+      if (this.phase === 'lobby' && this.isSpectatorRole()) return;
     }
     if (this.garageOpen === open) return;
     this.garageOpen = open;
@@ -2179,7 +2460,83 @@ export class GameEngine {
   }
 
   public setSpectateTarget(playerId: string | null): void {
+    if (playerId !== null && this.cameraController.getSpectatorViewMode() === 'free') {
+      this.cameraController.setSpectatorViewMode('follow');
+      this.inputManager.releasePointerLock();
+    }
     this.cameraController.setSpectateTarget(playerId, this.getSpectateContext());
+    this.emitSpectatorHud(true);
+  }
+
+  public setSpectatorViewMode(mode: SpectatorViewMode): void {
+    if (!this.isSpectatingActive()) return;
+    if (mode === 'follow') {
+      const activeIds = this.remotePlayerManager.getActiveSpectateIds(this.roomInfo?.mode);
+      if (activeIds.length === 0) {
+        this.callbacks.onToast?.('Hiện không còn tay đua nào trên đường đua để theo dõi.', 'host');
+        return;
+      }
+      this.cameraController.setSpectatorViewMode('follow');
+      this.inputManager.releasePointerLock();
+      const currentTarget = this.cameraController.getSpectateTargetId();
+      if (!currentTarget || !activeIds.includes(currentTarget)) {
+        this.cameraController.applySpectateTarget(activeIds[0], this.getSpectateContext());
+      }
+    } else {
+      this.cameraController.setSpectatorViewMode('free');
+    }
+    this.emitSpectatorHud(true);
+  }
+
+  public toggleSpectatorViewMode(): void {
+    const next: SpectatorViewMode =
+      this.cameraController.getSpectatorViewMode() === 'follow' ? 'free' : 'follow';
+    this.setSpectatorViewMode(next);
+  }
+
+  public stepSpectateTarget(dir: -1 | 1): void {
+    if (!this.isSpectatingActive()) return;
+    const activeIds = this.remotePlayerManager.getActiveSpectateIds(this.roomInfo?.mode);
+    if (activeIds.length === 0) return;
+    if (this.cameraController.getSpectatorViewMode() !== 'follow') {
+      this.cameraController.setSpectatorViewMode('follow');
+      this.inputManager.releasePointerLock();
+    }
+    const curId = this.cameraController.getSpectateTargetId();
+    const idx = curId ? activeIds.indexOf(curId) : -1;
+    const nextIdx =
+      idx === -1 ? 0 : (idx + dir + activeIds.length) % activeIds.length;
+    this.cameraController.setSpectateTarget(activeIds[nextIdx], this.getSpectateContext());
+    this.emitSpectatorHud(true);
+  }
+
+  public toggleSpectatorWheelTarget(): void {
+    this.wheelTarget = this.wheelTarget === 'speed' ? 'fov' : 'speed';
+    this.emitSpectatorHud(true);
+  }
+
+  public handleSpectatorWheel(deltaY: number): void {
+    if (!this.isSpectatingActive()) return;
+    const step = deltaY < 0 ? 1 : -1;
+    if (this.cameraController.getSpectatorViewMode() === 'free') {
+      if (this.wheelTarget === 'speed') {
+        this.cameraController.adjustFreeCamSpeed(step);
+      } else {
+        this.cameraController.adjustFreeCamFov(-step * 1);
+      }
+      this.emitSpectatorHud(true);
+    } else {
+      this.cameraController.adjustFollowOrbitDistance(-step);
+    }
+  }
+
+  public requestSpectatorPointerLock(): void {
+    this.inputManager.requestSpectatorPointerLock();
+  }
+
+  public resetFollowOrbit(): void {
+    this.cameraController.resetFollowOrbit();
+    this.cameraController.setMode(0);
   }
 
   public verifyAdmin(password: string): Promise<AdminVerifyResult> {

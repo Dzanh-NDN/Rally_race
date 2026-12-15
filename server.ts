@@ -12,7 +12,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MAX_PLAYERS_PER_ROOM = 5;
+const MAX_RACERS_PER_ROOM = 5;
+const MAX_SPECTATORS_PER_ROOM = 5;
+const MAX_PLAYERS_PER_ROOM = MAX_RACERS_PER_ROOM;
+type PlayerRole = 'racer' | 'spectator';
 type MapId = 'mountain' | 'circuit' | 'drag' | 'mulsanne' | 'night_city' | 'endless_highway';
 const VALID_MAP_IDS = new Set<MapId>([
   'mountain',
@@ -78,6 +81,7 @@ interface ServerPlayerData {
   driftScore: number;
   driftRings: number;
   headlightsOn: boolean;
+  role: PlayerRole;
   carConfig: Record<string, unknown>;
 }
 
@@ -106,6 +110,10 @@ interface LobbyRoomSummary {
   totalLaps: number;
   playerCount: number;
   maxPlayers: number;
+  racerCount: number;
+  spectatorCount: number;
+  maxRacers: number;
+  maxSpectators: number;
   status: 'WAITING' | 'RACING';
 }
 
@@ -326,10 +334,42 @@ function generateRoomCode(): string {
   return code;
 }
 
+function getRacers(room: RoomState): ServerPlayerData[] {
+  const racers: ServerPlayerData[] = [];
+  for (const player of room.players.values()) {
+    if (player.role === 'racer') racers.push(player);
+  }
+  return racers;
+}
+
+function getRacerCount(room: RoomState): number {
+  let count = 0;
+  for (const player of room.players.values()) {
+    if (player.role === 'racer') count += 1;
+  }
+  return count;
+}
+
+function getSpectatorCount(room: RoomState): number {
+  let count = 0;
+  for (const player of room.players.values()) {
+    if (player.role === 'spectator') count += 1;
+  }
+  return count;
+}
+
+function pickNextHostId(room: RoomState): string | null {
+  for (const player of room.players.values()) {
+    if (player.role === 'racer') return player.id;
+  }
+  const first = room.players.keys().next().value;
+  return typeof first === 'string' ? first : null;
+}
+
 function findJoinableRoom(): RoomState | null {
   for (const room of rooms.values()) {
     const canJoinStatus = room.mode === 'FREE_ROAM' || room.status === 'WAITING';
-    if (canJoinStatus && room.players.size < MAX_PLAYERS_PER_ROOM) {
+    if (canJoinStatus && getRacerCount(room) < MAX_RACERS_PER_ROOM) {
       return room;
     }
   }
@@ -341,14 +381,20 @@ function getRoomsList(): LobbyRoomSummary[] {
   for (const room of rooms.values()) {
     const hostPlayer = room.players.get(room.hostId);
     const firstPlayer = room.players.values().next().value as ServerPlayerData | undefined;
+    const racerCount = getRacerCount(room);
+    const spectatorCount = getSpectatorCount(room);
     list.push({
       roomId: room.id,
       hostName: hostPlayer?.name || firstPlayer?.name || 'Chủ phòng',
       mode: room.mode,
       mapId: room.mapId,
       totalLaps: room.totalLaps,
-      playerCount: room.players.size,
-      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      playerCount: racerCount,
+      maxPlayers: MAX_RACERS_PER_ROOM,
+      racerCount,
+      spectatorCount,
+      maxRacers: MAX_RACERS_PER_ROOM,
+      maxSpectators: MAX_SPECTATORS_PER_ROOM,
       status: room.status === 'RACING' || room.status === 'FINISHED' ? 'RACING' : 'WAITING',
     });
   }
@@ -367,8 +413,9 @@ function clearRoomRaceTimer(room: RoomState): void {
 }
 
 function areAllPlayersFinished(room: RoomState): boolean {
-  if (room.players.size === 0) return false;
-  for (const player of room.players.values()) {
+  const racers = getRacers(room);
+  if (racers.length === 0) return false;
+  for (const player of racers) {
     if (!player.finished) return false;
   }
   return true;
@@ -400,7 +447,7 @@ function buildRaceResults(room: RoomState): {
 } {
   const totalLaps = room.totalLaps;
 
-  const playersWithDist = Array.from(room.players.values()).map((p) => {
+  const playersWithDist = getRacers(room).map((p) => {
     const rawColor = p.carConfig?.primaryColor ?? p.carConfig?.color;
     const color = typeof rawColor === 'string' && rawColor ? rawColor : '#d62828';
     const finished = Boolean(p.finished);
@@ -581,7 +628,7 @@ function leaveCurrentRoom(socket: Socket, io?: Server): void {
       let newHostId: string | null = null;
       let newHostName: string | null = null;
       if (room.hostId === socket.id) {
-        const nextHostId = room.players.keys().next().value;
+        const nextHostId = pickNextHostId(room);
         if (nextHostId) {
           room.hostId = nextHostId;
           newHostId = nextHostId;
@@ -597,15 +644,12 @@ function leaveCurrentRoom(socket: Socket, io?: Server): void {
         status: room.status,
       });
 
-      if (
-        io &&
-        room.mode === 'RACE' &&
-        room.status === 'RACING' &&
-        !room.raceEnded &&
-        room.firstFinisherId &&
-        areAllPlayersFinished(room)
-      ) {
-        finishRace(room, io, 'all_finished');
+      if (io && room.mode === 'RACE' && room.status === 'RACING' && !room.raceEnded) {
+        if (getRacerCount(room) === 0) {
+          finishRace(room, io, 'all_finished');
+        } else if (room.firstFinisherId && areAllPlayersFinished(room)) {
+          finishRace(room, io, 'all_finished');
+        }
       }
     }
   }
@@ -641,6 +685,8 @@ async function startServer(): Promise<void> {
       status: 'ok',
       game: 'Rally Low Poly Multiplayer Server',
       maxPlayersPerRoom: MAX_PLAYERS_PER_ROOM,
+      maxRacersPerRoom: MAX_RACERS_PER_ROOM,
+      maxSpectatorsPerRoom: MAX_SPECTATORS_PER_ROOM,
       totalPlayers,
       activeRooms: rooms.size,
       rooms: roomStats,
@@ -710,8 +756,15 @@ async function startServer(): Promise<void> {
 
       const action = payload.action === 'create' ? 'create' : 'join';
       const playerName = sanitizeName(payload.name);
+      const requestedRole: PlayerRole | undefined =
+        payload.role === 'spectator'
+          ? 'spectator'
+          : payload.role === 'racer'
+            ? 'racer'
+            : undefined;
       let targetRoomId = sanitizeRoomId(payload.roomId);
       let room: RoomState | undefined | null = null;
+      let assignedRole: PlayerRole = 'racer';
 
       if (action === 'create') {
         const mode: 'FREE_ROAM' | 'RACE' = payload.mode === 'RACE' ? 'RACE' : 'FREE_ROAM';
@@ -743,6 +796,7 @@ async function startServer(): Promise<void> {
           trafficSim: mapId === 'endless_highway' ? new RoomTrafficSimulation() : null,
         };
         rooms.set(targetRoomId, room);
+        assignedRole = 'racer';
       } else {
         if (targetRoomId) {
           room = rooms.get(targetRoomId);
@@ -752,17 +806,49 @@ async function startServer(): Promise<void> {
             });
             return;
           }
-          if (room.mode === 'RACE' && room.status !== 'WAITING') {
+
+          if (room.mode === 'RACE' && room.status === 'FINISHED') {
             socket.emit('join_error', {
-              message: `Phòng đua "${targetRoomId}" đã xuất phát hoặc đã kết thúc.`,
+              message: `Phòng đua "${targetRoomId}" đã kết thúc.`,
             });
             return;
           }
-          if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
-            socket.emit('join_error', {
-              message: `Phòng "${targetRoomId}" đã đầy (${MAX_PLAYERS_PER_ROOM}/${MAX_PLAYERS_PER_ROOM} người).`,
-            });
-            return;
+
+          if (room.mode === 'RACE' && room.status === 'RACING') {
+            if (room.raceEnded) {
+              socket.emit('join_error', {
+                message: `Phòng đua "${targetRoomId}" đã kết thúc.`,
+              });
+              return;
+            }
+            if (getSpectatorCount(room) >= MAX_SPECTATORS_PER_ROOM) {
+              socket.emit('join_error', {
+                message: `Phòng "${targetRoomId}" đã đủ ${MAX_SPECTATORS_PER_ROOM}/${MAX_SPECTATORS_PER_ROOM} khán giả.`,
+              });
+              return;
+            }
+            assignedRole = 'spectator';
+          } else {
+            const racers = getRacerCount(room);
+            const spectators = getSpectatorCount(room);
+            if (requestedRole === 'spectator') {
+              if (spectators >= MAX_SPECTATORS_PER_ROOM) {
+                socket.emit('join_error', {
+                  message: `Slot khán giả của phòng "${targetRoomId}" đã đầy (${MAX_SPECTATORS_PER_ROOM}/${MAX_SPECTATORS_PER_ROOM}).`,
+                });
+                return;
+              }
+              assignedRole = 'spectator';
+            } else if (racers < MAX_RACERS_PER_ROOM) {
+              assignedRole = 'racer';
+            } else if (spectators < MAX_SPECTATORS_PER_ROOM) {
+              assignedRole = 'spectator';
+            } else {
+              socket.emit('join_error', {
+                message: `Phòng "${targetRoomId}" đã đầy (${MAX_RACERS_PER_ROOM} tay đua, ${MAX_SPECTATORS_PER_ROOM} khán giả).`,
+              });
+              return;
+            }
           }
         } else {
           room = findJoinableRoom();
@@ -789,6 +875,7 @@ async function startServer(): Promise<void> {
             rooms.set(newId, room);
           }
           targetRoomId = room.id;
+          assignedRole = 'racer';
         }
       }
 
@@ -822,6 +909,7 @@ async function startServer(): Promise<void> {
         driftScore: 0,
         driftRings: 0,
         headlightsOn: typeof payload.headlightsOn === 'boolean' ? payload.headlightsOn : true,
+        role: assignedRole,
         carConfig: sanitizeCarConfig(payload.carConfig),
       };
 
@@ -838,6 +926,12 @@ async function startServer(): Promise<void> {
         hostId: room.hostId,
         playerId: socket.id,
         playerName: playerData.name,
+        myRole: playerData.role,
+        raceStartAtMs: room.raceStartAtMs,
+        raceEndDeadlineMs: room.raceEndDeadlineMs,
+        firstFinisherId: room.firstFinisherId,
+        firstFinisherName: room.firstFinisherName,
+        serverNowMs: Date.now(),
         players: Object.fromEntries(room.players.entries()),
       });
 
@@ -851,6 +945,56 @@ async function startServer(): Promise<void> {
       broadcastRoomsList(io);
     });
 
+    socket.on('switch_role', (payload?: { role?: PlayerRole }) => {
+      const roomId = socket.data.roomId as string | undefined;
+      if (!roomId) return;
+      const room = rooms.get(roomId);
+      if (!room) return;
+      if (room.mode !== 'RACE' || room.status !== 'WAITING') {
+        socket.emit('role_error', {
+          message: 'Chỉ có thể đổi vai trò trong phòng chờ trước khi xuất phát.',
+        });
+        return;
+      }
+      const player = room.players.get(socket.id);
+      if (!player) return;
+
+      const targetRole: PlayerRole =
+        payload?.role === 'racer' || payload?.role === 'spectator'
+          ? payload.role
+          : player.role === 'racer'
+            ? 'spectator'
+            : 'racer';
+
+      if (player.role === targetRole) return;
+
+      if (targetRole === 'racer' && getRacerCount(room) >= MAX_RACERS_PER_ROOM) {
+        socket.emit('role_error', {
+          message: `Slot Tay đua đã đầy (${MAX_RACERS_PER_ROOM}/${MAX_RACERS_PER_ROOM}).`,
+        });
+        return;
+      }
+
+      if (targetRole === 'spectator' && getSpectatorCount(room) >= MAX_SPECTATORS_PER_ROOM) {
+        socket.emit('role_error', {
+          message: `Slot Khán giả đã đầy (${MAX_SPECTATORS_PER_ROOM}/${MAX_SPECTATORS_PER_ROOM}).`,
+        });
+        return;
+      }
+
+      player.role = targetRole;
+      player.slot = null;
+
+      io.to(roomId).emit('room_roles_updated', {
+        roomId: room.id,
+        players: Object.fromEntries(room.players.entries()),
+        changedPlayerId: socket.id,
+        newRole: targetRole,
+      });
+
+      broadcastRoomsList(io);
+    });
+
     socket.on('start_race', () => {
       const roomId = socket.data.roomId as string | undefined;
       if (!roomId) return;
@@ -858,6 +1002,13 @@ async function startServer(): Promise<void> {
       if (!room) return;
       if (room.mode !== 'RACE' || room.status !== 'WAITING') return;
       if (room.hostId !== socket.id) return;
+
+      if (getRacerCount(room) === 0) {
+        socket.emit('role_error', {
+          message: 'Cần ít nhất 1 Tay đua trong phòng để bắt đầu trận đấu.',
+        });
+        return;
+      }
 
       clearRoomRaceTimer(room);
       room.trafficSim?.reset();
@@ -872,7 +1023,6 @@ async function startServer(): Promise<void> {
       const slots: Record<string, number> = {};
       let idx = 0;
       for (const [playerId, player] of room.players.entries()) {
-        player.slot = idx;
         player.x = spawn.x;
         player.y = spawn.y;
         player.z = spawn.z;
@@ -883,14 +1033,19 @@ async function startServer(): Promise<void> {
         player.distToNextCheckpoint = 999999;
         player.lapTimesMs = [];
         player.bestLapMs = null;
-        player.currentLapStartAtMs = room.raceStartAtMs;
+        player.currentLapStartAtMs = player.role === 'racer' ? room.raceStartAtMs : null;
         player.finished = false;
         player.finishTimeMs = null;
         player.checkpointsPassed = 0;
         player.driftScore = 0;
         player.driftRings = 0;
-        slots[playerId] = idx;
-        idx += 1;
+        if (player.role === 'racer') {
+          player.slot = idx;
+          slots[playerId] = idx;
+          idx += 1;
+        } else {
+          player.slot = null;
+        }
       }
 
       io.to(roomId).emit('race_starting', {
@@ -974,7 +1129,7 @@ async function startServer(): Promise<void> {
       const room = rooms.get(roomId);
       if (!room || room.mode !== 'RACE' || room.status !== 'RACING' || room.raceEnded) return;
       const player = room.players.get(socket.id);
-      if (!player || player.finished) return;
+      if (!player || player.role === 'spectator' || player.finished) return;
 
       const nowMs = Date.now();
       if (room.raceStartAtMs === null || nowMs < room.raceStartAtMs) return;
@@ -1005,7 +1160,7 @@ async function startServer(): Promise<void> {
       const room = rooms.get(roomId);
       if (!room || room.mode !== 'RACE' || room.status !== 'RACING' || room.raceEnded) return;
       const player = room.players.get(socket.id);
-      if (!player || player.finished) return;
+      if (!player || player.role === 'spectator' || player.finished) return;
 
       const nowMs = Date.now();
       if (room.raceStartAtMs === null || nowMs < room.raceStartAtMs) return;
@@ -1052,7 +1207,7 @@ async function startServer(): Promise<void> {
       if (!roomId || !raw) return;
       const room = rooms.get(roomId);
       const player = room?.players.get(socket.id);
-      if (!room || !player) return;
+      if (!room || !player || player.role === 'spectator') return;
 
       let rawProgress: unknown;
       let rawDriftScore: unknown;
@@ -1170,7 +1325,7 @@ async function startServer(): Promise<void> {
       if (!room) return;
       if (room.mode !== 'RACE') return;
       const player = room.players.get(socket.id);
-      if (!player) return;
+      if (!player || player.role === 'spectator') return;
       if (room.status !== 'RACING' || room.raceEnded) return;
       if (player.finished) return;
 
@@ -1226,7 +1381,7 @@ async function startServer(): Promise<void> {
 
       let rank = 0;
       for (const p of room.players.values()) {
-        if (p.finished) rank += 1;
+        if (p.role === 'racer' && p.finished) rank += 1;
       }
 
       io.to(roomId).emit('player_finished', {
@@ -1255,7 +1410,7 @@ async function startServer(): Promise<void> {
       if (!roomId || !carConfig || typeof carConfig !== 'object') return;
       const room = rooms.get(roomId);
       const player = room?.players.get(socket.id);
-      if (!player) return;
+      if (!player || player.role === 'spectator') return;
 
       player.carConfig = sanitizeCarConfig(carConfig, player.carConfig);
       socket.to(roomId).emit('player_car_updated', {
@@ -1269,7 +1424,7 @@ async function startServer(): Promise<void> {
       if (!roomId || !payload || typeof payload !== 'object') return;
       const room = rooms.get(roomId);
       const player = room?.players.get(socket.id);
-      if (!player) return;
+      if (!player || player.role === 'spectator') return;
 
       player.headlightsOn = Boolean(payload.headlightsOn);
       socket.to(roomId).emit('player_headlights', {
@@ -1283,7 +1438,7 @@ async function startServer(): Promise<void> {
       if (!roomId || !payload || typeof payload !== 'object') return;
       const room = rooms.get(roomId);
       const player = room?.players.get(socket.id);
-      if (!player) return;
+      if (!player || player.role === 'spectator') return;
 
       socket.to(roomId).emit('player_horn', {
         id: socket.id,
@@ -1296,6 +1451,8 @@ async function startServer(): Promise<void> {
       if (!roomId || !payload || typeof payload !== 'object') return;
       const room = rooms.get(roomId);
       if (!room || !room.trafficSim) return;
+      const player = room.players.get(socket.id);
+      if (!player || player.role === 'spectator') return;
       const npcId = Math.round(Number(payload.npcId));
       if (!Number.isFinite(npcId)) return;
       room.trafficSim.applyHit(
@@ -1322,9 +1479,16 @@ async function startServer(): Promise<void> {
         continue;
       }
       const snapshots: Array<{ id: string; z: number }> = [];
+      const spectatorIds: string[] = [];
       for (const player of room.players.values()) {
-        snapshots.push({ id: player.id, z: player.z });
+        if (player.role === 'spectator') {
+          spectatorIds.push(player.id);
+        } else {
+          snapshots.push({ id: player.id, z: player.z });
+        }
       }
+      if (snapshots.length === 0) continue;
+
       const protectStart =
         room.mode === 'RACE' &&
         (room.status === 'WAITING' ||
@@ -1332,6 +1496,12 @@ async function startServer(): Promise<void> {
       const perClient = room.trafficSim.step(dt, snapshots, protectStart);
       for (const [playerId, npcs] of perClient.entries()) {
         io.to(playerId).emit('traffic_update', npcs);
+      }
+      if (spectatorIds.length > 0) {
+        const spectatorNpcs = room.trafficSim.getActiveNpcs();
+        for (const specId of spectatorIds) {
+          io.to(specId).emit('traffic_update', spectatorNpcs);
+        }
       }
     }
   }, TRAFFIC_TICK_MS);

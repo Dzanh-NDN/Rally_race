@@ -1,15 +1,21 @@
 import * as THREE from 'three';
-import { CameraMode, RoomMode } from '../types/game.types';
+import { CameraMode, RoomMode, SpectatorViewMode } from '../types/game.types';
 import { CarState } from './CarPhysics';
 import { CAM_NAMES, InputManager } from './InputManager';
 import { RemotePlayerManager } from './RemotePlayerManager';
-import { SurfaceInfo } from './WorldBuilder';
+import { SurfaceInfo, WorldInstance } from './WorldBuilder';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const BASE_FOV = 62;
 const COCKPIT_FOV = 78;
 const MAX_SPEED_FOV_BOOST = 8;
 const SPECTATE_SWITCH_DELAY_MS = 500;
+const MIN_FREE_CAM_SPEED = 8;
+const MAX_FREE_CAM_SPEED = 220;
+const MIN_FREE_CAM_FOV = 30;
+const MAX_FREE_CAM_FOV = 105;
+const MIN_ORBIT_DIST = 5.2;
+const MAX_ORBIT_DIST = 24;
 
 export interface PipViewportRect {
   left: number;
@@ -45,8 +51,16 @@ export interface SpectateContext {
   raceLapFinished: boolean;
   raceEnded: boolean;
   raceStatus: string;
+  isSpectatorRole?: boolean;
   carState: CarState;
   onSyncNeeded: () => void;
+}
+
+export interface FreeCamMoveInput {
+  forward: number;
+  right: number;
+  up: number;
+  boost: boolean;
 }
 
 export class CameraController {
@@ -70,11 +84,34 @@ export class CameraController {
   private readonly finishViewCenterVec = new THREE.Vector3();
   private hasFinishViewCenter = false;
 
+  private spectatorViewMode: SpectatorViewMode = 'follow';
+  private followOrbitActive = false;
+  private followOrbitYaw = 0;
+  private followOrbitPitch = 0.28;
+  private followOrbitDist = 10.2;
+
+  private readonly freeCamPos = new THREE.Vector3(0, 14, -30);
+  private readonly freeCamVel = new THREE.Vector3();
+  private freeCamYaw = 0;
+  private freeCamPitch = -0.18;
+  private freeCamSpeed = 42;
+  private freeCamFov = BASE_FOV;
+  private worldBounds = {
+    minX: -900,
+    maxX: 900,
+    minZ: -900,
+    maxZ: 900,
+    isEndlessHighway: false,
+  };
+
   private readonly camTarget = new THREE.Vector3();
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpLook = new THREE.Vector3();
   private readonly tmpOffset = new THREE.Vector3();
   private readonly tmpLookOffset = new THREE.Vector3(0, 1.35, 0);
+  private readonly tmpFreeForward = new THREE.Vector3();
+  private readonly tmpFreeRight = new THREE.Vector3();
+  private readonly tmpFreeWish = new THREE.Vector3();
   private readonly orbitLookTarget = new THREE.Vector3();
   private readonly orbitCamGoal = new THREE.Vector3();
   private readonly pipPos = new THREE.Vector3();
@@ -157,25 +194,259 @@ export class CameraController {
   }
 
   private applyModeSideEffects(mode: CameraMode, name: string): void {
+    this.followOrbitActive = false;
     if (this.spectateTargetId) {
       this.remotePlayers.setNameplateVisible(this.spectateTargetId, mode === 0 || mode === 3);
     }
     this.onCameraChange?.(mode, name);
   }
 
-  public isSpectateAllowed(mode: RoomMode | undefined, raceLapFinished: boolean, raceEnded: boolean): boolean {
+  public computeWorldBounds(world: WorldInstance): void {
+    const isEndlessHighway = world.mapId === 'endless_highway';
+    if (isEndlessHighway || !world.samples || world.samples.length === 0) {
+      this.worldBounds = {
+        minX: isEndlessHighway ? -280 : -900,
+        maxX: isEndlessHighway ? 280 : 900,
+        minZ: -900,
+        maxZ: 900,
+        isEndlessHighway,
+      };
+      return;
+    }
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < world.samples.length; i++) {
+      const p = world.samples[i].p;
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+    }
+    const pad = 340;
+    this.worldBounds = {
+      minX: minX - pad,
+      maxX: maxX + pad,
+      minZ: minZ - pad,
+      maxZ: maxZ + pad,
+      isEndlessHighway: false,
+    };
+  }
+
+  public getSpectatorViewMode(): SpectatorViewMode {
+    return this.spectatorViewMode;
+  }
+
+  public setSpectatorViewMode(mode: SpectatorViewMode): void {
+    if (this.spectatorViewMode === mode) return;
+    this.spectatorViewMode = mode;
+    if (mode === 'free') {
+      this.enterFreeCamFromCurrent();
+    } else {
+      this.freeCamVel.set(0, 0, 0);
+      this.followOrbitActive = false;
+    }
+  }
+
+  public getFreeCamSpeed(): number {
+    return this.freeCamSpeed;
+  }
+
+  public adjustFreeCamSpeed(deltaSteps: number): number {
+    this.freeCamSpeed = THREE.MathUtils.clamp(
+      Math.round(this.freeCamSpeed + deltaSteps * 5),
+      MIN_FREE_CAM_SPEED,
+      MAX_FREE_CAM_SPEED
+    );
+    return this.freeCamSpeed;
+  }
+
+  public getFreeCamFov(): number {
+    return this.freeCamFov;
+  }
+
+  public adjustFreeCamFov(deltaSteps: number): number {
+    this.freeCamFov = THREE.MathUtils.clamp(
+      Math.round(this.freeCamFov + deltaSteps * 3),
+      MIN_FREE_CAM_FOV,
+      MAX_FREE_CAM_FOV
+    );
+    return this.freeCamFov;
+  }
+
+  public adjustFollowOrbitDistance(deltaSteps: number): void {
+    this.followOrbitActive = true;
+    if (this.camMode !== 0) {
+      this.setMode(0);
+      this.followOrbitActive = true;
+    }
+    this.followOrbitDist = THREE.MathUtils.clamp(
+      this.followOrbitDist + deltaSteps * 0.9,
+      MIN_ORBIT_DIST,
+      MAX_ORBIT_DIST
+    );
+  }
+
+  public resetFollowOrbit(): void {
+    this.followOrbitActive = false;
+    this.followOrbitYaw = 0;
+    this.followOrbitPitch = 0.28;
+    this.followOrbitDist = 10.2;
+  }
+
+  public addSpectatorLookDelta(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    if (this.spectatorViewMode === 'free') {
+      this.freeCamYaw -= dx * 0.0028;
+      this.freeCamPitch = THREE.MathUtils.clamp(this.freeCamPitch - dy * 0.0028, -1.42, 1.42);
+    } else {
+      if (this.camMode !== 0) {
+        this.setMode(0);
+      }
+      this.followOrbitActive = true;
+      this.followOrbitYaw -= dx * 0.0052;
+      this.followOrbitPitch = THREE.MathUtils.clamp(
+        this.followOrbitPitch + dy * 0.0042,
+        -0.06,
+        1.15
+      );
+    }
+  }
+
+  public enterFreeCamFromCurrent(): void {
+    this.camera.getWorldDirection(this.tmpFreeForward);
+    const len = this.tmpFreeForward.length();
+    if (len > 0.001) {
+      this.tmpFreeForward.divideScalar(len);
+      this.freeCamYaw = Math.atan2(this.tmpFreeForward.x, this.tmpFreeForward.z);
+      this.freeCamPitch = Math.asin(THREE.MathUtils.clamp(this.tmpFreeForward.y, -0.98, 0.98));
+    }
+    this.freeCamPos.copy(this.camera.position);
+    const groundY = this.getSurfaceInfo(this.freeCamPos.x, this.freeCamPos.z).y;
+    if (this.freeCamPos.y < groundY + 1.5) {
+      this.freeCamPos.y = groundY + 1.5;
+    }
+    this.freeCamVel.set(0, 0, 0);
+  }
+
+  public setFreeCamPose(x: number, y: number, z: number, yaw = 0, pitch = -0.18): void {
+    this.freeCamPos.set(x, y, z);
+    this.freeCamYaw = yaw;
+    this.freeCamPitch = THREE.MathUtils.clamp(pitch, -1.42, 1.42);
+    this.freeCamVel.set(0, 0, 0);
+    this.camera.position.copy(this.freeCamPos);
+    const cosP = Math.cos(this.freeCamPitch);
+    this.tmpLook.set(
+      this.freeCamPos.x + Math.sin(this.freeCamYaw) * cosP * 20,
+      this.freeCamPos.y + Math.sin(this.freeCamPitch) * 20,
+      this.freeCamPos.z + Math.cos(this.freeCamYaw) * cosP * 20
+    );
+    this.camera.lookAt(this.tmpLook);
+    this.updateDynamicFov(this.freeCamFov, 1);
+    this.updateSunTarget(this.freeCamPos);
+  }
+
+  public updateFreeCam(dt: number, input: FreeCamMoveInput): THREE.Vector3 {
+    const safeDt = Math.min(0.1, Math.max(0.001, dt));
+    const cosP = Math.cos(this.freeCamPitch);
+    const sinP = Math.sin(this.freeCamPitch);
+    this.tmpFreeForward.set(
+      Math.sin(this.freeCamYaw) * cosP,
+      sinP,
+      Math.cos(this.freeCamYaw) * cosP
+    ).normalize();
+    this.tmpFreeRight.crossVectors(this.tmpFreeForward, UP);
+    if (this.tmpFreeRight.lengthSq() < 1e-6) {
+      this.tmpFreeRight.set(-Math.cos(this.freeCamYaw), 0, Math.sin(this.freeCamYaw));
+    } else {
+      this.tmpFreeRight.normalize();
+    }
+
+    this.tmpFreeWish.set(0, 0, 0);
+    if (input.forward !== 0) {
+      this.tmpFreeWish.addScaledVector(this.tmpFreeForward, input.forward);
+    }
+    if (input.right !== 0) {
+      this.tmpFreeWish.addScaledVector(this.tmpFreeRight, input.right);
+    }
+    if (input.up !== 0) {
+      this.tmpFreeWish.y += input.up;
+    }
+
+    const wishLen = this.tmpFreeWish.length();
+    if (wishLen > 1) {
+      this.tmpFreeWish.divideScalar(wishLen);
+    }
+
+    const targetSpeed = this.freeCamSpeed * (input.boost ? 2.4 : 1.0);
+    this.tmpFreeWish.multiplyScalar(targetSpeed);
+
+    const smooth = 1 - Math.exp(-safeDt * 10);
+    this.freeCamVel.lerp(this.tmpFreeWish, smooth);
+    this.freeCamPos.addScaledVector(this.freeCamVel, safeDt);
+
+    this.freeCamPos.x = THREE.MathUtils.clamp(
+      this.freeCamPos.x,
+      this.worldBounds.minX,
+      this.worldBounds.maxX
+    );
+    if (this.worldBounds.isEndlessHighway) {
+      if (this.freeCamPos.z < -300) {
+        this.freeCamPos.z = -300;
+        if (this.freeCamVel.z < 0) this.freeCamVel.z = 0;
+      }
+    } else {
+      this.freeCamPos.z = THREE.MathUtils.clamp(
+        this.freeCamPos.z,
+        this.worldBounds.minZ,
+        this.worldBounds.maxZ
+      );
+    }
+
+    const groundY = this.getSurfaceInfo(this.freeCamPos.x, this.freeCamPos.z).y;
+    const minY = groundY + 1.25;
+    const maxY = Math.min(260, groundY + 185);
+    if (this.freeCamPos.y < minY) {
+      this.freeCamPos.y = minY;
+      if (this.freeCamVel.y < 0) this.freeCamVel.y = 0;
+    } else if (this.freeCamPos.y > maxY) {
+      this.freeCamPos.y = maxY;
+      if (this.freeCamVel.y > 0) this.freeCamVel.y = 0;
+    }
+
+    this.camera.position.copy(this.freeCamPos);
+    this.tmpLook.copy(this.freeCamPos).addScaledVector(this.tmpFreeForward, 20);
+    this.camera.lookAt(this.tmpLook);
+    this.updateDynamicFov(this.freeCamFov, safeDt);
+    this.updateSunTarget(this.freeCamPos);
+    return this.freeCamPos;
+  }
+
+  public isSpectateAllowed(
+    mode: RoomMode | undefined,
+    raceLapFinished: boolean,
+    raceEnded: boolean,
+    isSpectatorRole = false
+  ): boolean {
+    if (isSpectatorRole) return !raceEnded;
     if (mode !== 'RACE') return false;
     return raceLapFinished && !raceEnded;
   }
 
   public setSpectateTarget(playerId: string | null, ctx: SpectateContext): void {
-    if (playerId !== null && !this.isSpectateAllowed(ctx.mode, ctx.raceLapFinished, ctx.raceEnded)) {
+    const isSpecRole = Boolean(ctx.isSpectatorRole);
+    if (
+      playerId !== null &&
+      !this.isSpectateAllowed(ctx.mode, ctx.raceLapFinished, ctx.raceEnded, isSpecRole)
+    ) {
       return;
     }
-    if (playerId === null && ctx.raceLapFinished && !ctx.raceEnded) {
-      return;
+    if (playerId === null && (isSpecRole || (ctx.raceLapFinished && !ctx.raceEnded))) {
+      if (!isSpecRole) return;
     }
     if (
+      !isSpecRole &&
       ctx.raceLapFinished &&
       this.finishedAtPerfMs !== null &&
       performance.now() - this.finishedAtPerfMs < SPECTATE_SWITCH_DELAY_MS
@@ -251,6 +522,13 @@ export class CameraController {
       this.lastSpectateCamTargetId = null;
     }
     this.spectateTargetId = null;
+    this.spectatorViewMode = 'follow';
+    this.followOrbitActive = false;
+    this.followOrbitYaw = 0;
+    this.followOrbitPitch = 0.28;
+    this.followOrbitDist = 10.2;
+    this.freeCamVel.set(0, 0, 0);
+    this.freeCamFov = BASE_FOV;
     this.hasFinishViewCenter = false;
     this.finishedAtPerfMs = null;
     if (restoreMode) {
@@ -275,13 +553,27 @@ export class CameraController {
     const speedMs = Math.abs(speedKmh) / 3.6;
 
     if (activeCamMode === 0) {
-      const speedPullback = THREE.MathUtils.clamp(speedMs * 0.032, 0, 1.45);
-      this.tmpOffset.set(0, 4.2, -(9.8 + speedPullback)).applyAxisAngle(UP, car.rotation.y);
-      this.tmpPos.copy(car.position).add(this.tmpOffset);
-      this.tmpPos.y += Math.sin(car.rotation.x) * 3.2;
-      const minY = this.getSurfaceInfo(this.tmpPos.x, this.tmpPos.z).y + 1.6;
-      if (this.tmpPos.y < minY) this.tmpPos.y = minY;
-      this.tmpLook.copy(car.position).add(this.tmpLookOffset);
+      if (overrideTarget && this.followOrbitActive) {
+        const horizDist = Math.cos(this.followOrbitPitch) * this.followOrbitDist;
+        const vertDist = Math.sin(this.followOrbitPitch) * this.followOrbitDist + 1.4;
+        const yawAngle = car.rotation.y + this.followOrbitYaw;
+        this.tmpPos.set(
+          car.position.x - Math.sin(yawAngle) * horizDist,
+          car.position.y + vertDist,
+          car.position.z - Math.cos(yawAngle) * horizDist
+        );
+        const minY = this.getSurfaceInfo(this.tmpPos.x, this.tmpPos.z).y + 1.2;
+        if (this.tmpPos.y < minY) this.tmpPos.y = minY;
+        this.tmpLook.copy(car.position).add(this.tmpLookOffset);
+      } else {
+        const speedPullback = THREE.MathUtils.clamp(speedMs * 0.032, 0, 1.45);
+        this.tmpOffset.set(0, 4.2, -(9.8 + speedPullback)).applyAxisAngle(UP, car.rotation.y);
+        this.tmpPos.copy(car.position).add(this.tmpOffset);
+        this.tmpPos.y += Math.sin(car.rotation.x) * 3.2;
+        const minY = this.getSurfaceInfo(this.tmpPos.x, this.tmpPos.z).y + 1.6;
+        if (this.tmpPos.y < minY) this.tmpPos.y = minY;
+        this.tmpLook.copy(car.position).add(this.tmpLookOffset);
+      }
     } else if (activeCamMode === 1) {
       this.tmpPos.set(0, 1.24, 1.15).applyMatrix4(car.matrixWorld);
       this.tmpLook.set(0, 1.06, 16.0).applyMatrix4(car.matrixWorld);
@@ -385,11 +677,11 @@ export class CameraController {
     this.updateSunTarget(carPos);
   }
 
-  public updateSpectating(dt: number, ctx: SpectateContext): void {
+  public updateSpectating(dt: number, ctx: SpectateContext, targetSpeedKmh = 0): void {
     if (!this.spectateTargetId) return;
     const targetMesh = this.remotePlayers.getPlayerMesh(this.spectateTargetId);
     if (targetMesh && targetMesh.visible) {
-      this.updateFollowCamera(false, dt, null, targetMesh, 0);
+      this.updateFollowCamera(false, dt, null, targetMesh, targetSpeedKmh);
     } else {
       const nextIds = this.remotePlayers.getActiveSpectateIds(ctx.mode);
       this.applySpectateTarget(nextIds[0] || null, ctx);

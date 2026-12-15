@@ -28,6 +28,7 @@ export interface InputManagerOptions {
   getSurfaceInfo: (x: number, z: number) => SurfaceInfo;
   isControlLocked: () => boolean;
   isSpectating?: () => boolean;
+  canOpenGarage?: () => boolean;
   isGarageOpen: () => boolean;
   isSettingsOpen: () => boolean;
   onOpenSettings: () => void;
@@ -44,6 +45,12 @@ export interface InputManagerOptions {
   canUseAccessoryControls?: () => boolean;
   onToggleHeadlights?: () => void;
   onHornChange?: (active: boolean) => void;
+  onToggleSpectatorViewMode?: () => void;
+  onSpectatePrev?: () => void;
+  onSpectateNext?: () => void;
+  onSpectatorLookDelta?: (dx: number, dy: number) => void;
+  onSpectatorWheel?: (deltaY: number) => void;
+  onToggleSpectatorWheelTarget?: () => void;
 }
 
 export class InputManager implements CarInputProvider {
@@ -61,6 +68,7 @@ export class InputManager implements CarInputProvider {
   private lastSteerTime = 0;
   private mouseLeft = false;
   private mouseRight = false;
+  private isDraggingSpectator = false;
   private ignoreNextUnlock = false;
   private hornActive = false;
 
@@ -72,6 +80,7 @@ export class InputManager implements CarInputProvider {
   private tmpOffset = new THREE.Vector3();
   private tmpLookOffset = new THREE.Vector3(0, 1.35, 0);
   private readonly inputsResult = { throttle: 0, brakeInput: 0, handbrake: false };
+  private readonly spectatorMoveResult = { forward: 0, right: 0, up: 0, boost: false };
 
   constructor(options: InputManagerOptions) {
     this.options = options;
@@ -198,10 +207,30 @@ export class InputManager implements CarInputProvider {
     }
   }
 
+  public requestSpectatorPointerLock(): void {
+    if (
+      this.options.isSpectating?.() &&
+      !this.options.isGarageOpen() &&
+      !this.options.isSettingsOpen() &&
+      document.pointerLockElement !== this.canvas &&
+      this.canvas.requestPointerLock
+    ) {
+      try {
+        const lockPromise = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (lockPromise && typeof lockPromise.catch === 'function') {
+          lockPromise.catch(() => {});
+        }
+      } catch {
+        // Ignore if browser rejects pointer lock outside gesture
+      }
+    }
+  }
+
   public clearInputs(): void {
     for (const k in this.keys) this.keys[k] = false;
     this.mouseLeft = false;
     this.mouseRight = false;
+    this.isDraggingSpectator = false;
     if (this.hornActive) {
       this.hornActive = false;
       this.options.onHornChange?.(false);
@@ -245,6 +274,31 @@ export class InputManager implements CarInputProvider {
         ? 1
         : 0;
     res.handbrake = !!this.keys[this.keyBindings.handbrake];
+    return res;
+  }
+
+  public getSpectatorMoveInputs(): {
+    forward: number;
+    right: number;
+    up: number;
+    boost: boolean;
+  } {
+    const res = this.spectatorMoveResult;
+    const w = this.keys['KeyW'] || this.keys['ArrowUp'] ? 1 : 0;
+    const s = this.keys['KeyS'] || this.keys['ArrowDown'] ? 1 : 0;
+    const d = this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0;
+    const a = this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0;
+    const up = this.keys['Space'] || this.keys['KeyE'] ? 1 : 0;
+    const down = this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.keys['KeyQ'] ? 1 : 0;
+    res.forward = w - s;
+    res.right = d - a;
+    res.up = up - down;
+    res.boost = Boolean(
+      this.keys['ControlLeft'] ||
+        this.keys['ControlRight'] ||
+        this.keys['AltLeft'] ||
+        this.keys['AltRight']
+    );
     return res;
   }
 
@@ -379,6 +433,7 @@ export class InputManager implements CarInputProvider {
     if (!locked) {
       this.mouseLeft = false;
       this.mouseRight = false;
+      this.isDraggingSpectator = false;
       if (this.ignoreNextUnlock) {
         this.ignoreNextUnlock = false;
       } else if (
@@ -399,12 +454,18 @@ export class InputManager implements CarInputProvider {
   };
 
   private onMouseMove = (e: MouseEvent): void => {
-    if (
-      this.options.isSettingsOpen() ||
-      this.options.isGarageOpen() ||
-      this.options.isControlLocked() ||
-      this.controlMode !== 'mouse'
-    ) {
+    if (this.options.isSettingsOpen() || this.options.isGarageOpen()) {
+      return;
+    }
+    if (this.options.isSpectating?.()) {
+      if (document.pointerLockElement === this.canvas || this.isDraggingSpectator) {
+        if (e.movementX !== 0 || e.movementY !== 0) {
+          this.options.onSpectatorLookDelta?.(e.movementX, e.movementY);
+        }
+      }
+      return;
+    }
+    if (this.options.isControlLocked() || this.controlMode !== 'mouse') {
       return;
     }
     if (document.pointerLockElement !== this.canvas) return;
@@ -419,12 +480,18 @@ export class InputManager implements CarInputProvider {
   };
 
   private onMouseDown = (e: MouseEvent): void => {
-    if (
-      this.options.isSettingsOpen() ||
-      this.options.isGarageOpen() ||
-      this.options.isControlLocked() ||
-      this.controlMode !== 'mouse'
-    ) {
+    if (this.options.isSettingsOpen() || this.options.isGarageOpen()) {
+      return;
+    }
+    if (this.options.isSpectating?.()) {
+      const target = e.target as HTMLElement | null;
+      const isCanvasClick = target === this.canvas;
+      if (isCanvasClick && (e.button === 0 || e.button === 2)) {
+        this.isDraggingSpectator = true;
+      }
+      return;
+    }
+    if (this.options.isControlLocked() || this.controlMode !== 'mouse') {
       return;
     }
     if (document.pointerLockElement !== this.canvas) return;
@@ -435,6 +502,19 @@ export class InputManager implements CarInputProvider {
   private onMouseUp = (e: MouseEvent): void => {
     if (e.button === 0) this.mouseLeft = false;
     if (e.button === 2) this.mouseRight = false;
+    if (e.button === 0 || e.button === 2) {
+      this.isDraggingSpectator = false;
+    }
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    if (this.options.isSettingsOpen() || this.options.isGarageOpen()) {
+      return;
+    }
+    if (this.options.isSpectating?.()) {
+      e.preventDefault();
+      this.options.onSpectatorWheel?.(e.deltaY);
+    }
   };
 
   private onContextMenu = (e: MouseEvent): void => {
@@ -455,7 +535,8 @@ export class InputManager implements CarInputProvider {
     }
 
     if (e.code === 'Tab') {
-      if (!this.options.isControlLocked() && !this.options.isSettingsOpen()) {
+      const garageAllowed = this.options.canOpenGarage ? this.options.canOpenGarage() : true;
+      if (garageAllowed && !this.options.isControlLocked() && !this.options.isSettingsOpen()) {
         e.preventDefault();
         if (!e.repeat) {
           this.clearInputs();
@@ -487,12 +568,49 @@ export class InputManager implements CarInputProvider {
     }
 
     if (this.options.isControlLocked()) {
-      if (this.options.isSpectating?.() && !e.repeat) {
-        if (e.code === this.keyBindings.camera) {
-          e.preventDefault();
-          this.cycleCameraMode();
-        } else if (e.code === 'KeyL' && !this.isKeyBound('KeyL')) {
-          this.options.onToggleLeaderboard?.();
+      if (this.options.isSpectating?.()) {
+        const isSpecMoveKey = [
+          'KeyW',
+          'KeyA',
+          'KeyS',
+          'KeyD',
+          'KeyQ',
+          'KeyE',
+          'Space',
+          'ShiftLeft',
+          'ShiftRight',
+          'ControlLeft',
+          'ControlRight',
+          'AltLeft',
+          'AltRight',
+          'ArrowUp',
+          'ArrowDown',
+          'ArrowLeft',
+          'ArrowRight',
+        ].includes(e.code);
+        if (isSpecMoveKey && !e.metaKey) {
+          if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'AltLeft', 'AltRight'].includes(e.code)) {
+            e.preventDefault();
+          }
+          this.keys[e.code] = true;
+        }
+        if (!e.repeat) {
+          if (e.code === 'KeyC') {
+            e.preventDefault();
+            this.options.onToggleSpectatorViewMode?.();
+          } else if (e.code === this.keyBindings.camera || e.code === 'KeyV') {
+            e.preventDefault();
+            this.cycleCameraMode();
+          } else if (e.code === 'ArrowLeft' || e.code === 'KeyQ') {
+            this.options.onSpectatePrev?.();
+          } else if (e.code === 'ArrowRight' || e.code === 'KeyE') {
+            this.options.onSpectateNext?.();
+          } else if (e.code === 'KeyF') {
+            e.preventDefault();
+            this.options.onToggleSpectatorWheelTarget?.();
+          } else if (e.code === 'KeyL' && !this.isKeyBound('KeyL')) {
+            this.options.onToggleLeaderboard?.();
+          }
         }
       } else if (!e.repeat && this.options.canUseAccessoryControls?.()) {
         if (e.code === this.keyBindings.toggleHeadlights) {
@@ -600,6 +718,7 @@ export class InputManager implements CarInputProvider {
 
   private bindEvents(): void {
     this.canvas.addEventListener('click', this.onCanvasClick);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('pointerlockerror', this.onPointerLockError);
     document.addEventListener('mousemove', this.onMouseMove);
@@ -615,6 +734,7 @@ export class InputManager implements CarInputProvider {
     this.clearInputs();
     this.releasePointerLock();
     this.canvas.removeEventListener('click', this.onCanvasClick);
+    this.canvas.removeEventListener('wheel', this.onWheel);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('pointerlockerror', this.onPointerLockError);
     document.removeEventListener('mousemove', this.onMouseMove);

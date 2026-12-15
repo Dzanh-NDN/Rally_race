@@ -11,9 +11,11 @@ import {
   KeyBindings,
   LeaderboardEntry,
   MapId,
+  PlayerRole,
   RACE_CHECKPOINT_COUNT,
   RoomInfo,
   SpectateTarget,
+  SpectatorHudState,
   TelemetryData,
   ToastItem,
   ToastType,
@@ -84,6 +86,17 @@ const INITIAL_ADMIN: AdminState = {
   steerMultiplier: 1,
 };
 
+const INITIAL_SPECTATOR_HUD: SpectatorHudState = {
+  isSpectating: false,
+  isSpectatorRole: false,
+  viewMode: 'follow',
+  flySpeed: 32,
+  fov: 68,
+  wheelTarget: 'speed',
+  isPointerLocked: false,
+  raceElapsedMs: 0,
+};
+
 function mapPhaseToAppState(phase: ScreenPhase): AppState {
   if (phase === 'menu') return 'MENU';
   if (phase === 'lobby') return 'LOBBY';
@@ -118,6 +131,7 @@ export function App() {
   const [leaderboardCollapsed, setLeaderboardCollapsed] = useState(false);
   const [spectateTargets, setSpectateTargets] = useState<SpectateTarget[]>([]);
   const [activeSpectateId, setActiveSpectateId] = useState<string | null>(null);
+  const [spectatorHud, setSpectatorHud] = useState<SpectatorHudState>(INITIAL_SPECTATOR_HUD);
   const [myRaceFinished, setMyRaceFinished] = useState(false);
   const [raceEnded, setRaceEnded] = useState(false);
   const [raceEndCountdown, setRaceEndCountdown] = useState<RaceCountdownBannerData | null>(null);
@@ -202,6 +216,7 @@ export function App() {
         setSpectateTargets(targets);
         setActiveSpectateId(activeId);
       },
+      onSpectatorHudChange: (nextHud) => setSpectatorHud(nextHud),
       onToggleLeaderboard: () => setLeaderboardCollapsed((c) => !c),
       onDriftNotice: (notice) => showDriftNotice(notice),
       onRaceFinished: () => setMyRaceFinished(true),
@@ -233,6 +248,7 @@ export function App() {
     mode: 'FREE_ROAM' | 'RACE';
     mapId?: MapId;
     totalLaps?: number;
+    role?: PlayerRole;
   }) => {
     setJoinError('');
     engineRef.current?.joinOrCreateRoom(payload);
@@ -369,18 +385,25 @@ export function App() {
   const showHUD = appState === 'LOBBY' || appState === 'PLAYING';
   const isPlayingActive = appState === 'PLAYING' && !isCountingDown;
   const isRaceMode = roomInfo?.mode === 'RACE';
+  const isSpectatorRole = spectatorHud.isSpectatorRole || roomInfo?.myRole === 'spectator';
+  const isSpectatingAny =
+    isSpectatorRole ||
+    spectatorHud.isSpectating ||
+    (isRaceMode && (activeSpectateId !== null || myRaceFinished || raceEnded));
+
   const showLeaderboard =
-    isPlayingActive &&
+    (isPlayingActive || (appState === 'PLAYING' && isSpectatorRole)) &&
     !garageOpen &&
     !raceEnded &&
-    ((isRaceMode && leaderboard.length > 0) || leaderboard.length > 1);
-  // Ở chế độ đua: hiện SpectateBar ngay khi CHÍNH MÌNH về đích và tự đóng khi cuộc đua kết thúc
+    ((isRaceMode && leaderboard.length > 0) ||
+      (isSpectatorRole && leaderboard.length > 0) ||
+      leaderboard.length > 1);
+
   const showSpectateBar =
-    isPlayingActive &&
+    (isPlayingActive || (appState === 'PLAYING' && isSpectatorRole)) &&
     !garageOpen &&
     !raceEnded &&
-    isRaceMode &&
-    myRaceFinished;
+    (isSpectatorRole || (isRaceMode && myRaceFinished));
 
   return (
     <div className="rally-viewport-root">
@@ -420,6 +443,7 @@ export function App() {
         roomInfo={roomInfo}
         onStartRace={() => engineRef.current?.startRace()}
         onOpenGarage={handleOpenGarage}
+        onSwitchRole={(targetRole) => engineRef.current?.switchRole(targetRole)}
         onLeaveRoom={() => engineRef.current?.leaveRoom()}
       />
 
@@ -465,15 +489,15 @@ export function App() {
         visible={showHUD}
         isGarageOpen={garageOpen}
         isLobbyOpen={appState === 'LOBBY'}
-        isSpectating={isRaceMode && (activeSpectateId !== null || myRaceFinished || raceEnded)}
+        isSpectating={isSpectatingAny}
         telemetry={telemetry}
+        spectatorHud={spectatorHud}
         driftNotice={driftNotice}
         controlMode={settings.controlMode}
         transmissionMode={settings.transmissionMode}
         keyBindings={settings.keyBindings}
         graphics={settings.graphics}
         roomInfo={roomInfo}
-        onOpenGarage={() => engineRef.current?.setGarageOpen(true)}
         onOpenSettings={() => handleOpenSettings('general')}
         onOpenGraphicsSettings={() => handleOpenSettings('graphics')}
         onChangeGraphics={handleChangeGraphics}
@@ -486,11 +510,12 @@ export function App() {
         shiftedByAdmin={adminState.isUnlocked && adminPanelOpen}
         mode={roomInfo?.mode || 'FREE_ROAM'}
         raceFinished={raceEnded}
+        isSpectator={isSpectatorRole}
         entries={leaderboard}
         activeSpectateId={activeSpectateId}
         onToggleCollapse={() => setLeaderboardCollapsed((c) => !c)}
         onSelectSpectate={(playerId) => {
-          if (isRaceMode) engineRef.current?.setSpectateTarget(playerId);
+          if (isRaceMode || isSpectatorRole) engineRef.current?.setSpectateTarget(playerId);
         }}
       />
 
@@ -501,10 +526,14 @@ export function App() {
         activeTargetId={activeSpectateId}
         raceFinished={myRaceFinished}
         requireFinished={isRaceMode}
-        canReturnToCar={!myRaceFinished}
-        hotkeysDisabled={garageOpen || settingsOpen}
+        canReturnToCar={!myRaceFinished && !isSpectatorRole}
         camName={telemetry.camName}
+        spectatorHud={spectatorHud}
         onCycleCamera={() => engineRef.current?.cycleCamera()}
+        onResetOrbit={() => engineRef.current?.resetFollowOrbit()}
+        onToggleViewMode={() => engineRef.current?.toggleSpectatorViewMode()}
+        onToggleWheelTarget={() => engineRef.current?.toggleSpectatorWheelTarget()}
+        onRequestPointerLock={() => engineRef.current?.requestSpectatorPointerLock()}
         onSelectTarget={(playerId) => engineRef.current?.setSpectateTarget(playerId)}
       />
 
@@ -520,7 +549,7 @@ export function App() {
       />
 
       <GarageModal
-        isOpen={garageOpen}
+        isOpen={garageOpen && (appState === 'MENU' || (appState === 'LOBBY' && !isSpectatorRole))}
         tuning={tuning}
         onUpdateTuning={handleUpdateTuning}
         onRandomizeTuning={handleRandomizeTuning}

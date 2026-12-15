@@ -411,7 +411,12 @@ export class TrafficManager {
     }
   }
 
-  public update(dt: number, carCtrl: CarController, canScoreNearMiss: boolean): void {
+  public update(
+    dt: number,
+    carCtrl: CarController,
+    canScoreNearMiss: boolean,
+    collisionsEnabled = true
+  ): void {
     if (!this.enabled) return;
     this.elapsedTime += dt;
 
@@ -478,6 +483,10 @@ export class TrafficManager {
       npc.leftSignalMat.emissiveIntensity = leftOn ? 4.2 : 0.1;
       npc.rightSignalMat.color.setHex(rightOn ? 0xffb703 : 0x7c3a06);
       npc.rightSignalMat.emissiveIntensity = rightOn ? 4.2 : 0.1;
+
+      if (!collisionsEnabled || !carCtrl.car.visible) {
+        continue;
+      }
 
       // Kiểm tra va chạm & Lạng lách (Near-Miss)
       const dx = carPos.x - npc.group.position.x;

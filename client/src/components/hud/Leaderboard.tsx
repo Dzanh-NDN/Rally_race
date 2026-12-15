@@ -8,6 +8,7 @@ export interface LeaderboardProps {
   shiftedByAdmin: boolean;
   mode: RoomMode;
   raceFinished: boolean;
+  isSpectator?: boolean;
   entries: LeaderboardEntry[];
   activeSpectateId: string | null;
   onToggleCollapse: () => void;
@@ -32,6 +33,7 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
   shiftedByAdmin,
   mode,
   raceFinished,
+  isSpectator = false,
   entries,
   activeSpectateId,
   onToggleCollapse,
@@ -67,7 +69,8 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
       {!collapsed && (
         <ul className="leaderboard-list">
           {entries.map((entry) => {
-            const canSpectate = !entry.isMe && (!isRace || (!raceFinished && !entry.finished));
+            const canSpectate =
+              !entry.isMe && (isSpectator || isRace) && (!isRace || (!raceFinished && !entry.finished));
             const isBeingWatched = activeSpectateId === entry.id;
             const finishedText =
               typeof entry.finishTimeMs === 'number'
@@ -93,7 +96,7 @@ export const Leaderboard: React.FC<LeaderboardProps> = ({
             return (
               <li
                 key={entry.id}
-                className={`leaderboard-row ${entry.isMe ? 'me' : ''} ${canSpectate ? 'clickable' : ''}`}
+                className={`leaderboard-row ${entry.isMe ? 'me' : ''} ${canSpectate ? 'clickable' : ''} ${isBeingWatched ? 'watching' : ''}`}
                 title={canSpectate ? `Click để theo dõi ${entry.name}` : undefined}
                 onClick={() => {
                   if (canSpectate) onSelectSpectate(entry.id);

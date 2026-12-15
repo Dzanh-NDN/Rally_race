@@ -169,7 +169,7 @@ export function createCar(
   const { car, chassis, wheels, steeringWheel, tailLightMat, brakePointLight } = meshParts;
   let isNightEnv = false;
   let dynamicLightsEnabled = true;
-  let headlightsOn = true;
+  let headlightsOn = false;
 
   function syncWorldLighting(): void {
     const lighting = getCarLightingProfile(activeWorld);
