@@ -8,6 +8,8 @@ import {
   Gauge,
   KeyRound,
   MapPin,
+  Maximize2,
+  Minimize2,
   Moon,
   Mountain,
   Navigation,
@@ -67,6 +69,8 @@ function renderMapIcon(mapId: MapId) {
 
 export interface MainMenuProps {
   isOpen: boolean;
+  isMobile?: boolean;
+  isFullscreen?: boolean;
   isLoading: boolean;
   errorMessage: string;
   onSubmit: (payload: {
@@ -80,17 +84,21 @@ export interface MainMenuProps {
   }) => void;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
+  onToggleFullscreen?: () => void;
   carPrimaryColor?: string;
   carSecondaryColor?: string;
 }
 
 export const MainMenu: React.FC<MainMenuProps> = ({
   isOpen,
+  isMobile = false,
+  isFullscreen = false,
   isLoading,
   errorMessage,
   onSubmit,
   onOpenGarage,
   onOpenSettings,
+  onToggleFullscreen,
   carPrimaryColor = '#d62828',
   carSecondaryColor = '#1e2228',
 }) => {
@@ -125,13 +133,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     requestLobbyRooms();
+    if (isMobile) return;
     const timer = window.setTimeout(() => {
       if (nameInputRef.current && document.activeElement !== nameInputRef.current) {
         nameInputRef.current.focus();
       }
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [isOpen]);
+  }, [isOpen, isMobile]);
 
   useEffect(() => {
     return () => {
@@ -639,6 +648,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               <Settings size={15} />
               <span>Cài đặt</span>
             </button>
+
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                className="login-fullscreen-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFullscreen();
+                }}
+                aria-pressed={isFullscreen}
+                title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+              >
+                {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                <span>{isFullscreen ? 'Thu nhỏ' : 'Toàn màn hình'}</span>
+              </button>
+            )}
           </div>
 
           <form className="quick-join-form" onSubmit={handleQuickJoinSubmit} noValidate>

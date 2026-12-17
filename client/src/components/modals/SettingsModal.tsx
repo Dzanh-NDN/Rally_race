@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Keyboard, Monitor, RotateCcw, Sliders, Volume2, VolumeX } from 'lucide-react';
+import {
+  Compass,
+  Keyboard,
+  LogOut,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  RotateCcw,
+  Sliders,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import {
   ControlMode,
   GameSettings,
@@ -70,6 +81,10 @@ const RESERVED_KEYS = new Set([
 
 export interface SettingsModalProps {
   isOpen: boolean;
+  isMobile?: boolean;
+  isFullscreen?: boolean;
+  canResetCar?: boolean;
+  canLeaveRoom?: boolean;
   initialTab?: SettingsTab;
   settings: GameSettings;
   onChangeControlMode: (mode: ControlMode) => void;
@@ -80,11 +95,18 @@ export interface SettingsModalProps {
   onChangeKeyBindings: (bindings: KeyBindings) => void;
   onResetKeyBindings: () => void;
   onChangeGraphics: (partial: Partial<GraphicsSettings>) => void;
+  onResetCar?: () => void;
+  onLeaveRoom?: () => void;
+  onToggleFullscreen?: () => void;
   onClose: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
+  isMobile = false,
+  isFullscreen = false,
+  canResetCar = false,
+  canLeaveRoom = false,
   initialTab = 'general',
   settings,
   onChangeControlMode,
@@ -95,6 +117,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeKeyBindings,
   onResetKeyBindings,
   onChangeGraphics,
+  onResetCar,
+  onLeaveRoom,
+  onToggleFullscreen,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
@@ -103,12 +128,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setActiveTab(initialTab);
+      setActiveTab(isMobile && initialTab === 'keyboard' ? 'general' : initialTab);
     } else {
       setListeningAction(null);
       setConflictError('');
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, isMobile]);
 
   useEffect(() => {
     if (!isOpen || !listeningAction) return;
@@ -203,7 +228,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       <div className="settings-panel">
         <h2>
           <span>Cài đặt</span>
-          <span className="settings-esc-hint">Phím Esc</span>
+          {!isMobile && <span className="settings-esc-hint">Phím Esc</span>}
         </h2>
 
         <div className="settings-tabs" role="tablist" aria-label="Danh mục cài đặt">
@@ -227,16 +252,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Monitor size={14} />
             <span>Đồ họa</span>
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'keyboard'}
-            className={`settings-tab ${activeTab === 'keyboard' ? 'active' : ''}`}
-            onClick={() => handleTabSwitch('keyboard')}
-          >
-            <Keyboard size={14} />
-            <span>Keyboard</span>
-          </button>
+          {!isMobile && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'keyboard'}
+              className={`settings-tab ${activeTab === 'keyboard' ? 'active' : ''}`}
+              onClick={() => handleTabSwitch('keyboard')}
+            >
+              <Keyboard size={14} />
+              <span>Keyboard</span>
+            </button>
+          )}
         </div>
 
         <div className="settings-body">
@@ -254,11 +281,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       checked={settings.controlMode === 'mouse'}
                       onChange={() => onChangeControlMode('mouse')}
                     />
-                    <span>Chế độ 1: Vô lăng Chuột + Ga/Phanh</span>
+                    <span>
+                      {isMobile
+                        ? 'Chế độ 1: Vô lăng ảo + Bàn đạp'
+                        : 'Chế độ 1: Vô lăng Chuột + Ga/Phanh'}
+                    </span>
                   </div>
                   <div className="mode-desc">
-                    Click màn hình để khóa chuột, kéo chuột trái/phải để bẻ lái có tự trả tâm.
-                    Ga/Phanh bằng phím đã gán hoặc Chuột trái/phải.
+                    {isMobile
+                      ? 'Vuốt vô lăng ảo ở góc dưới bên trái để xoay lái mượt và tự trả tâm khi thả tay.'
+                      : 'Click màn hình để khóa chuột, kéo chuột trái/phải để bẻ lái có tự trả tâm. Ga/Phanh bằng phím đã gán hoặc Chuột trái/phải.'}
                   </div>
                 </label>
 
@@ -273,11 +305,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       checked={settings.controlMode === 'keyboard'}
                       onChange={() => onChangeControlMode('keyboard')}
                     />
-                    <span>Chế độ 2: Bàn phím thông minh</span>
+                    <span>
+                      {isMobile
+                        ? 'Chế độ 2: Phím mũi tên Trái / Phải'
+                        : 'Chế độ 2: Bàn phím thông minh'}
+                    </span>
                   </div>
                   <div className="mode-desc">
-                    Tự động mở khóa chuột. Giữ phím Rẽ trái/phải (hoặc Mũi tên) để đánh lái tăng
-                    dần mượt (~0.25s hết lái), tự trả về 0 khi nhả phím.
+                    {isMobile
+                      ? 'Hiển thị 2 nút mũi tên Trái và Phải ở góc dưới bên trái, đánh lái tăng dần mượt và tự trả tâm khi thả.'
+                      : 'Tự động mở khóa chuột. Giữ phím Rẽ trái/phải (hoặc Mũi tên) để đánh lái tăng dần mượt (~0.25s hết lái), tự trả về 0 khi nhả phím.'}
                   </div>
                 </label>
               </div>
@@ -319,7 +356,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span>Số Sàn (Manual)</span>
                     </div>
                     <div className="mode-desc" style={{ paddingLeft: 20, fontSize: 11 }}>
-                      Sang số tay bằng phím Lên/Xuống số
+                      {isMobile
+                        ? 'Sang số tay bằng nút + / - phía trên bàn đạp'
+                        : 'Sang số tay bằng phím Lên/Xuống số'}
                     </div>
                   </label>
                 </div>
@@ -364,6 +403,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span className="volume-val tabular-nums">{isMuted ? 'Tắt' : `${volPct}%`}</span>
                 </div>
               </div>
+
+              {((canResetCar && onResetCar) || onToggleFullscreen || (canLeaveRoom && onLeaveRoom)) && (
+                <div className="setting-section" style={{ marginBottom: 6 }}>
+                  <div className="setting-label">Tác vụ nhanh</div>
+                  <div className="settings-mobile-actions">
+                    {canResetCar && onResetCar && (
+                      <button
+                        type="button"
+                        className="settings-action-btn rescue"
+                        onClick={() => {
+                          onResetCar();
+                          onClose();
+                        }}
+                      >
+                        <Compass size={15} />
+                        <span>Cứu hộ xe</span>
+                      </button>
+                    )}
+
+                    {onToggleFullscreen && (
+                      <button
+                        type="button"
+                        className="settings-action-btn"
+                        onClick={() => onToggleFullscreen()}
+                      >
+                        {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                        <span>{isFullscreen ? 'Thu nhỏ' : 'Toàn màn hình'}</span>
+                      </button>
+                    )}
+
+                    {canLeaveRoom && onLeaveRoom && (
+                      <button
+                        type="button"
+                        className="settings-action-btn danger"
+                        onClick={() => {
+                          onClose();
+                          onLeaveRoom();
+                        }}
+                      >
+                        <LogOut size={15} />
+                        <span>Thoát phòng</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </>
           ) : activeTab === 'graphics' ? (
             <>

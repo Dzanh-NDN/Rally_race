@@ -31,10 +31,16 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
+  overscroll-behavior-y: none;
   background: #ecd2ae;
   font-family: var(--font-sans);
   color: var(--text-primary);
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -42,7 +48,12 @@ body,
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .rally-canvas-mount {
@@ -50,6 +61,7 @@ body,
   inset: 0;
   width: 100%;
   height: 100%;
+  touch-action: none;
 }
 
 .rally-canvas-mount canvas {
@@ -57,6 +69,7 @@ body,
   width: 100%;
   height: 100%;
   cursor: crosshair;
+  touch-action: none;
 }
 
 .tabular-nums {

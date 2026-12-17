@@ -49,6 +49,8 @@ import { GraphicsQuickMenu } from './components/hud/GraphicsQuickMenu';
 import { Leaderboard } from './components/hud/Leaderboard';
 import { RaceResultModal } from './components/hud/RaceResultModal';
 import { SpectateBar } from './components/hud/SpectateBar';
+import { RotateDeviceOverlay } from './components/hud/RotateDeviceOverlay';
+import { useMobileViewport } from './utils/mobileViewport';
 import { Settings } from 'lucide-react';
 import './styles/race-laps.css';
 
@@ -108,6 +110,10 @@ export function App() {
   const engineRef = useRef<GameEngine | null>(null);
   const toastTimersRef = useRef<number[]>([]);
   const driftNoticeTimerRef = useRef<number | null>(null);
+  const hasTriedAutoFullscreenRef = useRef(false);
+
+  const { isMobile, isPortrait, isFullscreen, enterFullscreen, toggleFullscreen } =
+    useMobileViewport();
 
   const [appState, setAppState] = useState<AppState>('MENU');
   const [isCountingDown, setIsCountingDown] = useState(false);
@@ -231,6 +237,7 @@ export function App() {
     });
 
     engineRef.current = engine;
+    engine.setMobileMode(isMobile);
     setTuning(engine.getTuning());
 
     return () => {
@@ -240,6 +247,10 @@ export function App() {
       engineRef.current = null;
     };
   }, [clearDriftNotice, clearToasts, pushToast, showDriftNotice]);
+
+  useEffect(() => {
+    engineRef.current?.setMobileMode(isMobile);
+  }, [isMobile]);
 
   const handleJoinSubmit = (payload: {
     action: 'join' | 'create';
@@ -392,6 +403,7 @@ export function App() {
     (isRaceMode && (activeSpectateId !== null || myRaceFinished || raceEnded));
 
   const showLeaderboard =
+    (!isMobile || isSpectatingAny || raceEnded) &&
     (isPlayingActive || (appState === 'PLAYING' && isSpectatorRole)) &&
     !garageOpen &&
     !raceEnded &&
@@ -405,17 +417,31 @@ export function App() {
     !raceEnded &&
     (isSpectatorRole || (isRaceMode && myRaceFinished));
 
+  const handleFirstGameTouchCapture = () => {
+    if (!isMobile || appState === 'MENU') return;
+    engineRef.current?.unlockSound();
+    if (!hasTriedAutoFullscreenRef.current && !isFullscreen) {
+      hasTriedAutoFullscreenRef.current = true;
+      void enterFullscreen();
+    }
+  };
+
   return (
-    <div className="rally-viewport-root">
+    <div
+      className="rally-viewport-root"
+      onTouchStartCapture={handleFirstGameTouchCapture}
+    >
       <div ref={canvasMountRef} className="rally-canvas-mount" />
 
       {appState === 'MENU' && !garageOpen && !settingsOpen && (
         <div className="top-actions" onMouseDown={(e) => e.stopPropagation()}>
-          <GraphicsQuickMenu
-            graphics={settings.graphics}
-            onChangeGraphics={handleChangeGraphics}
-            onOpenFullGraphics={() => handleOpenSettings('graphics')}
-          />
+          {!isMobile && (
+            <GraphicsQuickMenu
+              graphics={settings.graphics}
+              onChangeGraphics={handleChangeGraphics}
+              onOpenFullGraphics={() => handleOpenSettings('graphics')}
+            />
+          )}
           <button
             type="button"
             className="hud-action-btn"
@@ -429,11 +455,16 @@ export function App() {
 
       <MainMenu
         isOpen={appState === 'MENU'}
+        isMobile={isMobile}
+        isFullscreen={isFullscreen}
         isLoading={joinLoading}
         errorMessage={joinError}
         onSubmit={handleJoinSubmit}
         onOpenGarage={handleOpenGarage}
         onOpenSettings={() => handleOpenSettings('general')}
+        onToggleFullscreen={() => {
+          void toggleFullscreen();
+        }}
         carPrimaryColor={tuning.primaryColor}
         carSecondaryColor={tuning.secondaryColor}
       />
@@ -487,6 +518,7 @@ export function App() {
 
       <GameHUD
         visible={showHUD}
+        isMobile={isMobile}
         isGarageOpen={garageOpen}
         isLobbyOpen={appState === 'LOBBY'}
         isSpectating={isSpectatingAny}
@@ -495,6 +527,7 @@ export function App() {
         driftNotice={driftNotice}
         controlMode={settings.controlMode}
         transmissionMode={settings.transmissionMode}
+        steerSensitivity={settings.steerSensitivity}
         keyBindings={settings.keyBindings}
         graphics={settings.graphics}
         roomInfo={roomInfo}
@@ -502,6 +535,16 @@ export function App() {
         onOpenGraphicsSettings={() => handleOpenSettings('graphics')}
         onChangeGraphics={handleChangeGraphics}
         onLeaveRoom={() => engineRef.current?.leaveRoom()}
+        onCycleCamera={() => engineRef.current?.cycleCamera()}
+        onToggleHeadlights={() => engineRef.current?.toggleHeadlights()}
+        onHornChange={(active) => engineRef.current?.setHornActive(active)}
+        onShiftUp={() => engineRef.current?.shiftUp()}
+        onShiftDown={() => engineRef.current?.shiftDown()}
+        onSteerLeftChange={(active) => engineRef.current?.setTouchSteerLeft(active)}
+        onSteerRightChange={(active) => engineRef.current?.setTouchSteerRight(active)}
+        onWheelSteer={(active, norm) => engineRef.current?.setTouchWheelSteer(active, norm)}
+        onThrottleChange={(active) => engineRef.current?.setTouchThrottle(active)}
+        onBrakeChange={(active) => engineRef.current?.setTouchBrake(active)}
       />
 
       <Leaderboard
@@ -559,6 +602,10 @@ export function App() {
 
       <SettingsModal
         isOpen={settingsOpen}
+        isMobile={isMobile}
+        isFullscreen={isFullscreen}
+        canResetCar={isPlayingActive && !isSpectatingAny && !myRaceFinished && !raceEnded}
+        canLeaveRoom={isInGameOrLobby}
         initialTab={settingsInitialTab}
         settings={settings}
         onChangeControlMode={(m: ControlMode) => engineRef.current?.setControlMode(m)}
@@ -571,6 +618,15 @@ export function App() {
         onChangeKeyBindings={handleChangeKeyBindings}
         onResetKeyBindings={handleResetKeyBindings}
         onChangeGraphics={handleChangeGraphics}
+        onResetCar={() => engineRef.current?.resetCarOnTrack()}
+        onLeaveRoom={() => engineRef.current?.leaveRoom()}
+        onToggleFullscreen={
+          isMobile
+            ? () => {
+                void toggleFullscreen();
+              }
+            : undefined
+        }
         onClose={handleCloseSettings}
       />
 
@@ -581,6 +637,13 @@ export function App() {
         onTeleportFinish={() => engineRef.current?.teleportToFinish()}
         onBoost={() => engineRef.current?.boostSpeed(80)}
         onClosePanel={() => setAdminPanelOpen(false)}
+      />
+
+      <RotateDeviceOverlay
+        visible={isMobile && isPortrait}
+        onRequestLandscapeFullscreen={() => {
+          void enterFullscreen();
+        }}
       />
     </div>
   );

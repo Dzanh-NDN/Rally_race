@@ -477,28 +477,8 @@ export class GameEngine {
       onToggleGarage: () => this.setGarageOpen(!this.garageOpen, false),
       onCloseGarage: () => this.setGarageOpen(false, false),
       onResetCar: () => this.resetCarOnTrack(),
-      onShiftUp: () => {
-        if (
-          this.phase === 'racing' &&
-          !this.isSpectatorRole() &&
-          !this.cameraController.getSpectateTargetId() &&
-          !this.raceLapState.finished &&
-          !this.raceEnded
-        ) {
-          this.carCtrl.shiftUp();
-        }
-      },
-      onShiftDown: () => {
-        if (
-          this.phase === 'racing' &&
-          !this.isSpectatorRole() &&
-          !this.cameraController.getSpectateTargetId() &&
-          !this.raceLapState.finished &&
-          !this.raceEnded
-        ) {
-          this.carCtrl.shiftDown();
-        }
-      },
+      onShiftUp: () => this.shiftUp(),
+      onShiftDown: () => this.shiftDown(),
       onResume: () => {
         this.clock.getDelta();
       },
@@ -513,25 +493,12 @@ export class GameEngine {
       onToggleLeaderboard: () => {
         this.callbacks.onToggleLeaderboard?.();
       },
-      canUseAccessoryControls: () =>
-        (this.phase === 'racing' || this.phase === 'countdown') &&
-        !this.isSpectatorRole() &&
-        this.cameraController.getSpectateTargetId() === null &&
-        !this.raceLapState.finished &&
-        !this.raceEnded &&
-        !this.garageOpen &&
-        !this.settingsOpen,
+      canUseAccessoryControls: () => this.canUseDrivingAccessoryControls(),
       onToggleHeadlights: () => {
-        const on = this.carCtrl.toggleHeadlights();
-        this.latestTelemetry.headlightsOn = on;
-        this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
-        this.socketService.sendHeadlights(on);
+        this.toggleHeadlights();
       },
       onHornChange: (active) => {
-        this.sound.setLocalHorn(active);
-        this.latestTelemetry.hornActive = active;
-        this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
-        this.socketService.sendHorn(active);
+        this.setHornActive(active);
       },
       onToggleSpectatorViewMode: () => {
         this.toggleSpectatorViewMode();
@@ -2453,6 +2420,97 @@ export class GameEngine {
     this.applyGraphicsSettings();
     this.emitSettingsSnapshot();
     return { ...this.graphicsSettings };
+  }
+
+  private canUseDrivingAccessoryControls(): boolean {
+    return (
+      (this.phase === 'racing' || this.phase === 'countdown') &&
+      !this.isSpectatorRole() &&
+      this.cameraController.getSpectateTargetId() === null &&
+      !this.raceLapState.finished &&
+      !this.raceEnded &&
+      !this.garageOpen &&
+      !this.settingsOpen
+    );
+  }
+
+  private canUseDrivingGearControls(): boolean {
+    return (
+      this.phase === 'racing' &&
+      !this.isSpectatorRole() &&
+      !this.cameraController.getSpectateTargetId() &&
+      !this.raceLapState.finished &&
+      !this.raceEnded &&
+      !this.garageOpen &&
+      !this.settingsOpen
+    );
+  }
+
+  public unlockSound(): void {
+    this.sound.unlock();
+  }
+
+  public setMobileMode(enabled: boolean): void {
+    this.inputManager.setMobileMode(enabled);
+  }
+
+  public setTouchThrottle(active: boolean): void {
+    if (active) this.sound.unlock();
+    this.inputManager.setTouchThrottle(active);
+  }
+
+  public setTouchBrake(active: boolean): void {
+    if (active) this.sound.unlock();
+    this.inputManager.setTouchBrake(active);
+  }
+
+  public setTouchSteerLeft(active: boolean): void {
+    if (active) this.sound.unlock();
+    this.inputManager.setTouchSteerLeft(active);
+  }
+
+  public setTouchSteerRight(active: boolean): void {
+    if (active) this.sound.unlock();
+    this.inputManager.setTouchSteerRight(active);
+  }
+
+  public setTouchWheelSteer(active: boolean, norm = 0): void {
+    if (active) this.sound.unlock();
+    this.inputManager.setTouchWheelSteer(active, norm);
+  }
+
+  public shiftUp(): void {
+    if (!this.canUseDrivingGearControls()) return;
+    this.sound.unlock();
+    this.carCtrl.shiftUp();
+  }
+
+  public shiftDown(): void {
+    if (!this.canUseDrivingGearControls()) return;
+    this.sound.unlock();
+    this.carCtrl.shiftDown();
+  }
+
+  public toggleHeadlights(): boolean {
+    if (!this.canUseDrivingAccessoryControls()) {
+      return this.latestTelemetry.headlightsOn;
+    }
+    this.sound.unlock();
+    const on = this.carCtrl.toggleHeadlights();
+    this.latestTelemetry.headlightsOn = on;
+    this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
+    this.socketService.sendHeadlights(on);
+    return on;
+  }
+
+  public setHornActive(active: boolean): void {
+    if (active && !this.canUseDrivingAccessoryControls()) return;
+    if (this.latestTelemetry.hornActive === active) return;
+    if (active) this.sound.unlock();
+    this.sound.setLocalHorn(active);
+    this.latestTelemetry.hornActive = active;
+    this.callbacks.onTelemetry?.({ ...this.latestTelemetry });
+    this.socketService.sendHorn(active);
   }
 
   public cycleCamera(): void {

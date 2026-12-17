@@ -1,0 +1,581 @@
+/* Mobile Ergonomic Landscape HUD & Touch Controls */
+
+.mobile-hud-root {
+  position: fixed;
+  inset: 0;
+  z-index: 32;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  padding-top: max(12px, env(safe-area-inset-top));
+  padding-right: max(14px, env(safe-area-inset-right));
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+  padding-left: max(14px, env(safe-area-inset-left));
+}
+
+.mobile-top-left {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(14px, env(safe-area-inset-left));
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+}
+
+.mobile-top-right {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mobile-icon-btn {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 13px;
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  background: rgba(16, 13, 11, 0.62);
+  color: #f8f2ec;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+  transition: transform 0.08s ease, background-color 0.12s ease, border-color 0.12s ease,
+    opacity 0.12s ease;
+}
+
+.mobile-icon-btn:active {
+  transform: scale(0.92);
+  background: rgba(34, 26, 20, 0.9);
+  border-color: rgba(255, 183, 77, 0.85);
+}
+
+.mobile-icon-btn.lit-amber {
+  background: rgba(245, 124, 0, 0.68);
+  border-color: rgba(255, 213, 79, 0.9);
+  color: #fff8e1;
+}
+
+.mobile-icon-btn.lit-horn {
+  background: rgba(255, 87, 34, 0.85);
+  border-color: #ffcc80;
+  color: #fff;
+  transform: scale(0.94);
+}
+
+.mobile-cam-tag {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  color: #ffcc80;
+}
+
+.mobile-race-pill {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(16, 13, 11, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.mobile-race-pill svg {
+  color: #ffb74d;
+}
+
+.mobile-race-sep {
+  opacity: 0.55;
+}
+
+.mobile-bottom-left {
+  position: absolute;
+  left: max(16px, env(safe-area-inset-left));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.mobile-steer-arrows {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.mobile-arrow-btn {
+  width: 78px;
+  height: 78px;
+  border-radius: 20px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  background: rgba(18, 15, 13, 0.6);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+  transition: transform 0.08s ease, background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.mobile-arrow-btn.pressed {
+  transform: scale(0.93);
+  background: rgba(245, 124, 0, 0.78);
+  border-color: #ffd54f;
+  color: #fff;
+  box-shadow: 0 0 18px rgba(255, 152, 0, 0.5);
+}
+
+.mobile-wheel-pad {
+  width: 152px;
+  height: 152px;
+  border-radius: 50%;
+  background: rgba(14, 11, 10, 0.42);
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  opacity: 0.7;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  transition: opacity 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+
+.mobile-wheel-pad.dragging {
+  opacity: 0.96;
+  border-color: rgba(255, 183, 77, 0.85);
+  background: rgba(18, 14, 11, 0.62);
+}
+
+.mobile-wheel-rotor {
+  width: 132px;
+  height: 132px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.mobile-wheel-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.mobile-bottom-right {
+  position: absolute;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.mobile-upper-right-cluster {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.mobile-telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  background: rgba(16, 13, 11, 0.62);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  color: #fff;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.mobile-gear-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: rgba(255, 183, 77, 0.16);
+  border: 1.5px solid #ffb74d;
+  color: #ffcc80;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.mobile-gear-badge.rev {
+  border-color: #ff5252;
+  background: rgba(255, 82, 82, 0.18);
+  color: #ff8a80;
+}
+
+.mobile-gear-badge.neu {
+  border-color: #90caf9;
+  background: rgba(144, 202, 249, 0.16);
+  color: #bbdefb;
+}
+
+.mobile-speed-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.mobile-speed-num {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.mobile-speed-unit {
+  font-size: 10px;
+  font-weight: 700;
+  color: #cfd8dc;
+}
+
+.mobile-shifter-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  pointer-events: auto;
+  transform: translateX(-4px);
+}
+
+.mobile-shift-btn {
+  width: 58px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  background: rgba(18, 15, 13, 0.64);
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  touch-action: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
+  transition: transform 0.08s ease, background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.mobile-shift-btn.up {
+  transform: translateX(6px);
+}
+
+.mobile-shift-btn.pressed {
+  background: rgba(245, 124, 0, 0.85);
+  border-color: #ffd54f;
+  transform: scale(0.92);
+}
+
+.mobile-shift-btn.up.pressed {
+  transform: translateX(6px) scale(0.92);
+}
+
+.mobile-pedals-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  pointer-events: auto;
+}
+
+.mobile-pedal-btn {
+  border-radius: 16px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  background: rgba(18, 15, 13, 0.62);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 8px;
+  cursor: pointer;
+  touch-action: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  transition: transform 0.08s ease, background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.mobile-pedal-btn.brake {
+  width: 72px;
+  height: 88px;
+  border-color: rgba(255, 118, 118, 0.48);
+  background: rgba(48, 16, 16, 0.62);
+}
+
+.mobile-pedal-btn.gas {
+  width: 82px;
+  height: 112px;
+  border-color: rgba(129, 230, 155, 0.5);
+  background: rgba(16, 42, 24, 0.62);
+}
+
+.mobile-pedal-btn.brake.pressed {
+  transform: scale(0.93) translateY(2px);
+  background: rgba(211, 47, 47, 0.86);
+  border-color: #ff8a80;
+  box-shadow: 0 0 18px rgba(244, 67, 54, 0.5);
+}
+
+.mobile-pedal-btn.gas.pressed {
+  transform: scale(0.93) translateY(2px);
+  background: rgba(46, 125, 50, 0.88);
+  border-color: #80e27e;
+  box-shadow: 0 0 18px rgba(76, 175, 80, 0.5);
+}
+
+.mobile-pedal-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 68%;
+  pointer-events: none;
+}
+
+.mobile-pedal-bars span {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.38);
+}
+
+.mobile-pedal-label {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  pointer-events: none;
+}
+
+.rotate-device-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(10, 8, 7, 0.96);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  touch-action: none;
+}
+
+.rotate-device-card {
+  max-width: 340px;
+  text-align: center;
+  padding: 28px 22px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(35, 26, 20, 0.98) 0%, rgba(20, 15, 12, 0.98) 100%);
+  border: 1.5px solid rgba(255, 183, 77, 0.45);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+  color: #f7efe8;
+}
+
+.rotate-phone-anim {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 78px;
+  height: 78px;
+  border-radius: 18px;
+  background: rgba(255, 183, 77, 0.14);
+  border: 1.5px solid rgba(255, 183, 77, 0.45);
+  color: #ffb74d;
+  margin-bottom: 16px;
+  animation: rotateToLandscape 2.2s ease-in-out infinite;
+}
+
+@keyframes rotateToLandscape {
+  0%,
+  20% {
+    transform: rotate(0deg);
+  }
+  50%,
+  80% {
+    transform: rotate(-90deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+.rotate-device-card h2 {
+  margin: 0 0 8px;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  color: #ffcc80;
+}
+
+.rotate-device-card p {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #d7c7b8;
+}
+
+.rotate-fullscreen-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  padding: 11px 16px;
+  border: none;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #f57c00 0%, #e65100 100%);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.login-fullscreen-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 12px;
+  min-height: 42px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(128, 222, 234, 0.45);
+  background: rgba(0, 151, 167, 0.16);
+  color: #b2ebf2;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, transform 0.1s;
+}
+
+.login-fullscreen-btn:hover {
+  background: rgba(0, 151, 167, 0.28);
+  border-color: rgba(128, 222, 234, 0.78);
+}
+
+.login-fullscreen-btn:active {
+  transform: scale(0.97);
+}
+
+.settings-mobile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-action-btn {
+  flex: 1;
+  min-width: 120px;
+  min-height: 42px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f5ede5;
+  font-size: 12.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.settings-action-btn.rescue {
+  border-color: rgba(255, 183, 77, 0.55);
+  background: rgba(245, 124, 0, 0.18);
+  color: #ffe0b2;
+}
+
+.settings-action-btn.danger {
+  border-color: rgba(255, 82, 82, 0.55);
+  background: rgba(183, 28, 28, 0.26);
+  color: #ffcdd2;
+}
+
+.menu-overlay,
+.settings-overlay,
+.settings-body,
+.garage-scroll,
+.rooms-list,
+.race-result-table-wrap {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.map-carousel-viewport {
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+}
+
+@media (max-height: 540px) {
+  .mobile-arrow-btn {
+    width: 68px;
+    height: 68px;
+    border-radius: 17px;
+  }
+
+  .mobile-wheel-pad {
+    width: 132px;
+    height: 132px;
+  }
+
+  .mobile-wheel-rotor {
+    width: 114px;
+    height: 114px;
+  }
+
+  .mobile-pedal-btn.brake {
+    width: 64px;
+    height: 76px;
+  }
+
+  .mobile-pedal-btn.gas {
+    width: 74px;
+    height: 98px;
+  }
+
+  .mobile-shift-btn {
+    width: 52px;
+    height: 44px;
+  }
+
+  .settings-panel {
+    max-height: 92dvh;
+  }
+}

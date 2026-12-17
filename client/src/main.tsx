@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './styles/global.css';
 import './styles/menu.css';
 import './styles/hud.css';
+import './styles/mobile.css';
 import App from './App';
 
 if ('serviceWorker' in navigator) {

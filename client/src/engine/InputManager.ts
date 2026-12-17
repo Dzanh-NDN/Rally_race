@@ -72,6 +72,14 @@ export class InputManager implements CarInputProvider {
   private ignoreNextUnlock = false;
   private hornActive = false;
 
+  private isMobileMode = false;
+  private touchThrottle = false;
+  private touchBrake = false;
+  private touchSteerLeft = false;
+  private touchSteerRight = false;
+  private touchWheelActive = false;
+  private touchWheelNorm = 0;
+
   private camMode: CameraMode = 0;
   private camBlend = 1;
   private camTarget = new THREE.Vector3();
@@ -179,7 +187,46 @@ export class InputManager implements CarInputProvider {
     }
   }
 
+  public setMobileMode(enabled: boolean): void {
+    this.isMobileMode = enabled;
+    if (enabled) {
+      this.releasePointerLock();
+    }
+  }
+
+  public isMobileModeEnabled(): boolean {
+    return this.isMobileMode;
+  }
+
+  public setTouchThrottle(active: boolean): void {
+    this.touchThrottle = active;
+  }
+
+  public setTouchBrake(active: boolean): void {
+    this.touchBrake = active;
+  }
+
+  public setTouchSteerLeft(active: boolean): void {
+    this.touchSteerLeft = active;
+  }
+
+  public setTouchSteerRight(active: boolean): void {
+    this.touchSteerRight = active;
+  }
+
+  public setTouchWheelSteer(active: boolean, norm = 0): void {
+    this.touchWheelActive = active;
+    if (active) {
+      this.touchWheelNorm = THREE.MathUtils.clamp(norm, -1, 1);
+      this.steerOffset = this.touchWheelNorm * MAX_STEER_RANGE;
+      this.lastSteerTime = performance.now();
+    } else {
+      this.lastSteerTime = performance.now();
+    }
+  }
+
   public requestPointerLockIfMouse(): void {
+    if (this.isMobileMode) return;
     if (
       !this.options.isControlLocked() &&
       !this.options.isGarageOpen() &&
@@ -230,6 +277,11 @@ export class InputManager implements CarInputProvider {
     for (const k in this.keys) this.keys[k] = false;
     this.mouseLeft = false;
     this.mouseRight = false;
+    this.touchThrottle = false;
+    this.touchBrake = false;
+    this.touchSteerLeft = false;
+    this.touchSteerRight = false;
+    this.touchWheelActive = false;
     this.isDraggingSpectator = false;
     if (this.hornActive) {
       this.hornActive = false;
@@ -264,13 +316,15 @@ export class InputManager implements CarInputProvider {
     res.throttle =
       this.keys[this.keyBindings.throttle] ||
       (this.controlMode === 'keyboard' && !this.isKeyBound('ArrowUp') && this.keys['ArrowUp']) ||
-      (this.controlMode === 'mouse' && this.mouseLeft)
+      (this.controlMode === 'mouse' && this.mouseLeft) ||
+      this.touchThrottle
         ? 1
         : 0;
     res.brakeInput =
       this.keys[this.keyBindings.brake] ||
       (this.controlMode === 'keyboard' && !this.isKeyBound('ArrowDown') && this.keys['ArrowDown']) ||
-      (this.controlMode === 'mouse' && this.mouseRight)
+      (this.controlMode === 'mouse' && this.mouseRight) ||
+      this.touchBrake
         ? 1
         : 0;
     res.handbrake = !!this.keys[this.keyBindings.handbrake];
@@ -305,7 +359,20 @@ export class InputManager implements CarInputProvider {
   public updateSteer(dt: number, vx: number, vz: number, isDrifting: boolean): void {
     const now = performance.now();
     if (this.controlMode === 'mouse') {
-      if (now - this.lastSteerTime > 200 && Math.abs(this.steerOffset) > 0.01) {
+      if (this.touchWheelActive) {
+        this.steerOffset = this.touchWheelNorm * MAX_STEER_RANGE;
+        this.lastSteerTime = now;
+      } else if (this.isMobileMode) {
+        if (Math.abs(this.steerOffset) > 0.01) {
+          const speedMag = Math.hypot(vx, vz);
+          const minReturn = (MAX_STEER_RANGE / 0.24) * (isDrifting ? 0.65 : 1.0);
+          const returnSpeed = Math.max(speedMag * 12.5 * (isDrifting ? 0.5 : 1.0), minReturn);
+          const drop = Math.min(Math.abs(this.steerOffset), returnSpeed * dt);
+          this.steerOffset -= Math.sign(this.steerOffset) * drop;
+        } else {
+          this.steerOffset = 0;
+        }
+      } else if (now - this.lastSteerTime > 200 && Math.abs(this.steerOffset) > 0.01) {
         const speedMag = Math.hypot(vx, vz);
         let returnSpeed = speedMag * 12.5;
         if (isDrifting) returnSpeed *= 0.5;
@@ -315,10 +382,12 @@ export class InputManager implements CarInputProvider {
     } else {
       const kbRight =
         this.keys[this.keyBindings.steerRight] ||
-        (!this.isKeyBound('ArrowRight') && this.keys['ArrowRight']);
+        (!this.isKeyBound('ArrowRight') && this.keys['ArrowRight']) ||
+        this.touchSteerRight;
       const kbLeft =
         this.keys[this.keyBindings.steerLeft] ||
-        (!this.isKeyBound('ArrowLeft') && this.keys['ArrowLeft']);
+        (!this.isKeyBound('ArrowLeft') && this.keys['ArrowLeft']) ||
+        this.touchSteerLeft;
       const kbInput = (kbRight ? 1 : 0) - (kbLeft ? 1 : 0);
       const rampRate = (MAX_STEER_RANGE / 0.25) * this.steerSensitivity;
       if (kbInput !== 0) {
