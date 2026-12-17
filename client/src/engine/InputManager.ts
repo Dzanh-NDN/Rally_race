@@ -75,6 +75,7 @@ export class InputManager implements CarInputProvider {
   private isMobileMode = false;
   private touchThrottle = false;
   private touchBrake = false;
+  private touchHandbrake = false;
   private touchSteerLeft = false;
   private touchSteerRight = false;
   private touchWheelActive = false;
@@ -206,6 +207,10 @@ export class InputManager implements CarInputProvider {
     this.touchBrake = active;
   }
 
+  public setTouchHandbrake(active: boolean): void {
+    this.touchHandbrake = active;
+  }
+
   public setTouchSteerLeft(active: boolean): void {
     this.touchSteerLeft = active;
   }
@@ -279,6 +284,7 @@ export class InputManager implements CarInputProvider {
     this.mouseRight = false;
     this.touchThrottle = false;
     this.touchBrake = false;
+    this.touchHandbrake = false;
     this.touchSteerLeft = false;
     this.touchSteerRight = false;
     this.touchWheelActive = false;
@@ -327,7 +333,7 @@ export class InputManager implements CarInputProvider {
       this.touchBrake
         ? 1
         : 0;
-    res.handbrake = !!this.keys[this.keyBindings.handbrake];
+    res.handbrake = Boolean(this.keys[this.keyBindings.handbrake] || this.touchHandbrake);
     return res;
   }
 

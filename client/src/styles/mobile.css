@@ -197,11 +197,20 @@
   pointer-events: none;
 }
 
-.mobile-upper-right-cluster {
+.mobile-right-columns {
   display: flex;
   align-items: flex-end;
-  gap: 10px;
+  gap: 14px;
   pointer-events: none;
+}
+
+.mobile-right-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  pointer-events: auto;
 }
 
 .mobile-telemetry-pill {
@@ -267,13 +276,13 @@
 .mobile-shifter-cluster {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 7px;
   pointer-events: auto;
-  transform: translateX(-4px);
 }
 
 .mobile-shift-btn {
-  width: 58px;
+  width: 62px;
   height: 44px;
   min-width: 44px;
   min-height: 44px;
@@ -294,25 +303,52 @@
   transition: transform 0.08s ease, background-color 0.1s ease, border-color 0.1s ease;
 }
 
-.mobile-shift-btn.up {
-  transform: translateX(6px);
-}
-
 .mobile-shift-btn.pressed {
   background: rgba(245, 124, 0, 0.85);
   border-color: #ffd54f;
   transform: scale(0.92);
 }
 
-.mobile-shift-btn.up.pressed {
-  transform: translateX(6px) scale(0.92);
+.mobile-drift-btn {
+  width: 72px;
+  height: 64px;
+  border-radius: 16px;
+  border: 2px solid rgba(255, 167, 38, 0.82);
+  background: linear-gradient(180deg, rgba(64, 30, 6, 0.78) 0%, rgba(38, 18, 4, 0.82) 100%);
+  color: #ffd54f;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 6px;
+  cursor: pointer;
+  touch-action: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.44), 0 0 12px rgba(255, 145, 0, 0.22);
+  transition: transform 0.08s ease, background-color 0.1s ease, border-color 0.1s ease,
+    box-shadow 0.1s ease;
 }
 
-.mobile-pedals-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  pointer-events: auto;
+.mobile-drift-btn.pressed {
+  transform: scale(0.93) translateY(1px);
+  background: linear-gradient(180deg, rgba(255, 145, 0, 0.94) 0%, rgba(230, 81, 0, 0.94) 100%);
+  border-color: #fff176;
+  color: #ffffff;
+  box-shadow: 0 0 22px rgba(255, 152, 0, 0.72);
+}
+
+.mobile-drift-icon {
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.mobile-drift-label {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  line-height: 1;
+  pointer-events: none;
 }
 
 .mobile-pedal-btn {
@@ -560,6 +596,11 @@
     height: 114px;
   }
 
+  .mobile-drift-btn {
+    width: 64px;
+    height: 56px;
+  }
+
   .mobile-pedal-btn.brake {
     width: 64px;
     height: 76px;
@@ -571,7 +612,7 @@
   }
 
   .mobile-shift-btn {
-    width: 52px;
+    width: 56px;
     height: 44px;
   }
 

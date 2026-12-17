@@ -545,6 +545,7 @@ export function App() {
         onWheelSteer={(active, norm) => engineRef.current?.setTouchWheelSteer(active, norm)}
         onThrottleChange={(active) => engineRef.current?.setTouchThrottle(active)}
         onBrakeChange={(active) => engineRef.current?.setTouchBrake(active)}
+        onHandbrakeChange={(active) => engineRef.current?.setTouchHandbrake(active)}
       />
 
       <Leaderboard

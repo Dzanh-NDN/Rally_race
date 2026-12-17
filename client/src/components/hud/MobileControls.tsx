@@ -34,6 +34,7 @@ export interface MobileControlsProps {
   onWheelSteer: (active: boolean, norm?: number) => void;
   onThrottleChange: (active: boolean) => void;
   onBrakeChange: (active: boolean) => void;
+  onHandbrakeChange: (active: boolean) => void;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -65,11 +66,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onWheelSteer,
   onThrottleChange,
   onBrakeChange,
+  onHandbrakeChange,
 }) => {
   const [leftPressed, setLeftPressed] = useState(false);
   const [rightPressed, setRightPressed] = useState(false);
   const [gasPressed, setGasPressed] = useState(false);
   const [brakePressed, setBrakePressed] = useState(false);
+  const [handbrakePressed, setHandbrakePressed] = useState(false);
   const [shiftUpPressed, setShiftUpPressed] = useState(false);
   const [shiftDownPressed, setShiftDownPressed] = useState(false);
   const [wheelDragging, setWheelDragging] = useState(false);
@@ -79,6 +82,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   const rightPointerIdRef = useRef<number | null>(null);
   const gasPointerIdRef = useRef<number | null>(null);
   const brakePointerIdRef = useRef<number | null>(null);
+  const handbrakePointerIdRef = useRef<number | null>(null);
+  const shiftUpPointerIdRef = useRef<number | null>(null);
+  const shiftDownPointerIdRef = useRef<number | null>(null);
   const wheelPointerIdRef = useRef<number | null>(null);
   const wheelStartXRef = useRef<number>(0);
   const wheelBaseNormRef = useRef<number>(0);
@@ -98,6 +104,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     onWheelSteer,
     onThrottleChange,
     onBrakeChange,
+    onHandbrakeChange,
   });
 
   callbacksRef.current = {
@@ -112,6 +119,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     onWheelSteer,
     onThrottleChange,
     onBrakeChange,
+    onHandbrakeChange,
   };
 
   useEffect(() => {
@@ -120,6 +128,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       rightPointerIdRef.current = null;
       gasPointerIdRef.current = null;
       brakePointerIdRef.current = null;
+      handbrakePointerIdRef.current = null;
+      shiftUpPointerIdRef.current = null;
+      shiftDownPointerIdRef.current = null;
       wheelPointerIdRef.current = null;
       const hadHorn = hornTouchActiveRef.current || hornMouseActiveRef.current;
       hornTouchActiveRef.current = false;
@@ -130,6 +141,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       cb.onWheelSteer(false, 0);
       cb.onThrottleChange(false);
       cb.onBrakeChange(false);
+      cb.onHandbrakeChange(false);
       if (hadHorn) {
         cb.onHornChange(false);
       }
@@ -277,26 +289,66 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     onThrottleChange(false);
   };
 
+  // Handbrake / Drift handlers (multi-touch safe via isolated pointerId)
+  const handleHandbrakePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (handbrakePointerIdRef.current !== null) return;
+    handbrakePointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    setHandbrakePressed(true);
+    callbacksRef.current.onHandbrakeChange(true);
+  };
+
+  const handleHandbrakePointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (handbrakePointerIdRef.current !== e.pointerId) return;
+    handbrakePointerIdRef.current = null;
+    setHandbrakePressed(false);
+    callbacksRef.current.onHandbrakeChange(false);
+  };
+
   // Gear shift handlers
   const handleShiftUpDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
+    if (shiftUpPointerIdRef.current !== null) return;
+    shiftUpPointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     setShiftUpPressed(true);
-    onShiftUp();
+    callbacksRef.current.onShiftUp();
   };
 
-  const handleShiftUpEnd = () => {
+  const handleShiftUpEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (shiftUpPointerIdRef.current !== e.pointerId) return;
+    shiftUpPointerIdRef.current = null;
     setShiftUpPressed(false);
   };
 
   const handleShiftDownDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
+    if (shiftDownPointerIdRef.current !== null) return;
+    shiftDownPointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     setShiftDownPressed(true);
-    onShiftDown();
+    callbacksRef.current.onShiftDown();
   };
 
-  const handleShiftDownEnd = () => {
+  const handleShiftDownEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (shiftDownPointerIdRef.current !== e.pointerId) return;
+    shiftDownPointerIdRef.current = null;
     setShiftDownPressed(false);
   };
 
@@ -532,91 +584,172 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         )}
       </div>
 
-      {/* Bottom-Right: Minimal Gear/Speed Readout, Manual Gear +/-, Brake & Gas Pedals */}
+      {/* Bottom-Right: Gear/Speed Readout + 2-Column Right Control Cluster */}
       <div className="mobile-bottom-right">
-        <div className="mobile-upper-right-cluster">
-          {/* Compact Gear & Speed Indicator */}
-          <div className="mobile-telemetry-pill" aria-live="off">
-            <span className={`mobile-gear-badge ${gearClass} tabular-nums`}>
-              {telemetry.gearLabel}
-            </span>
-            <span className="mobile-speed-group tabular-nums">
-              <strong className="mobile-speed-num">{telemetry.speedKmh}</strong>
-              <span className="mobile-speed-unit">km/h</span>
-            </span>
-          </div>
-
-          {/* Manual Shift + / - (Auto hidden in Automatic mode) */}
-          {transmissionMode === 'manual' && (
-            <div className="mobile-shifter-cluster" role="group" aria-label="Sang số tay">
-              <button
-                type="button"
-                className={`mobile-shift-btn up ${shiftUpPressed ? 'pressed' : ''}`}
-                onPointerDown={handleShiftUpDown}
-                onPointerUp={handleShiftUpEnd}
-                onPointerCancel={handleShiftUpEnd}
-                onLostPointerCapture={handleShiftUpEnd}
-                onContextMenu={(e) => e.preventDefault()}
-                aria-label="Lên số"
-              >
-                <ChevronUp size={20} strokeWidth={2.8} />
-                <span>+</span>
-              </button>
-              <button
-                type="button"
-                className={`mobile-shift-btn down ${shiftDownPressed ? 'pressed' : ''}`}
-                onPointerDown={handleShiftDownDown}
-                onPointerUp={handleShiftDownEnd}
-                onPointerCancel={handleShiftDownEnd}
-                onLostPointerCapture={handleShiftDownEnd}
-                onContextMenu={(e) => e.preventDefault()}
-                aria-label="Giảm số"
-              >
-                <ChevronDown size={20} strokeWidth={2.8} />
-                <span>-</span>
-              </button>
-            </div>
-          )}
+        {/* Compact Gear & Speed Indicator */}
+        <div className="mobile-telemetry-pill" aria-live="off">
+          <span className={`mobile-gear-badge ${gearClass} tabular-nums`}>
+            {telemetry.gearLabel}
+          </span>
+          <span className="mobile-speed-group tabular-nums">
+            <strong className="mobile-speed-num">{telemetry.speedKmh}</strong>
+            <span className="mobile-speed-unit">km/h</span>
+          </span>
         </div>
 
-        {/* Pedals: Brake/Reverse on left, larger Gas on outer right */}
-        <div className="mobile-pedals-row" role="group" aria-label="Bàn đạp ga và phanh">
-          <button
-            type="button"
-            className={`mobile-pedal-btn brake ${brakePressed ? 'pressed' : ''}`}
-            onPointerDown={handleBrakePointerDown}
-            onPointerUp={handleBrakePointerEnd}
-            onPointerCancel={handleBrakePointerEnd}
-            onLostPointerCapture={handleBrakePointerEnd}
-            onContextMenu={(e) => e.preventDefault()}
-            aria-label="Phanh / Lùi"
-          >
-            <span className="mobile-pedal-bars" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-            <span className="mobile-pedal-label">PHANH</span>
-          </button>
+        {/* 2-Column Right Control Cluster */}
+        <div className="mobile-right-columns" role="group" aria-label="Cụm điều khiển bên phải">
+          {/* Inner Left Column: DRIFT (16px above) & PHANH (bottom row) */}
+          <div className="mobile-right-col">
+            <button
+              type="button"
+              className={`mobile-drift-btn ${handbrakePressed ? 'pressed' : ''}`}
+              onPointerDown={handleHandbrakePointerDown}
+              onPointerUp={handleHandbrakePointerEnd}
+              onPointerCancel={handleHandbrakePointerEnd}
+              onLostPointerCapture={handleHandbrakePointerEnd}
+              onContextMenu={(e) => e.preventDefault()}
+              aria-pressed={handbrakePressed}
+              aria-label="Phanh tay / Drift"
+              title="Drift (Phanh tay)"
+            >
+              <svg
+                viewBox="0 0 28 24"
+                width="26"
+                height="22"
+                className="mobile-drift-icon"
+                aria-hidden="true"
+              >
+                <path
+                  d="M3 19 C7 19, 10 16, 12 13"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  opacity="0.7"
+                />
+                <path
+                  d="M6 21 C11 21, 14 18, 16 14"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  opacity="0.95"
+                />
+                <g transform="translate(17 10) rotate(-24)">
+                  <rect
+                    x="-4.5"
+                    y="-7.5"
+                    width="9"
+                    height="15"
+                    rx="2.6"
+                    fill="rgba(20, 12, 6, 0.55)"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                  />
+                  <line
+                    x1="-2"
+                    y1="-4"
+                    x2="2"
+                    y2="-4"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                  <line
+                    x1="-2"
+                    y1="0"
+                    x2="2"
+                    y2="0"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                  <line
+                    x1="-2"
+                    y1="4"
+                    x2="2"
+                    y2="4"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                </g>
+              </svg>
+              <span className="mobile-drift-label">DRIFT</span>
+            </button>
 
-          <button
-            type="button"
-            className={`mobile-pedal-btn gas ${gasPressed ? 'pressed' : ''}`}
-            onPointerDown={handleGasPointerDown}
-            onPointerUp={handleGasPointerEnd}
-            onPointerCancel={handleGasPointerEnd}
-            onLostPointerCapture={handleGasPointerEnd}
-            onContextMenu={(e) => e.preventDefault()}
-            aria-label="Ga"
-          >
-            <span className="mobile-pedal-bars" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-              <span />
-            </span>
-            <span className="mobile-pedal-label">GA</span>
-          </button>
+            <button
+              type="button"
+              className={`mobile-pedal-btn brake ${brakePressed ? 'pressed' : ''}`}
+              onPointerDown={handleBrakePointerDown}
+              onPointerUp={handleBrakePointerEnd}
+              onPointerCancel={handleBrakePointerEnd}
+              onLostPointerCapture={handleBrakePointerEnd}
+              onContextMenu={(e) => e.preventDefault()}
+              aria-label="Phanh / Lùi"
+            >
+              <span className="mobile-pedal-bars" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              <span className="mobile-pedal-label">PHANH</span>
+            </button>
+          </div>
+
+          {/* Outer Right Column: Manual Shift +/- (16px above) & GA (bottom row) */}
+          <div className="mobile-right-col outer">
+            {transmissionMode === 'manual' && (
+              <div className="mobile-shifter-cluster" role="group" aria-label="Sang số tay">
+                <button
+                  type="button"
+                  className={`mobile-shift-btn up ${shiftUpPressed ? 'pressed' : ''}`}
+                  onPointerDown={handleShiftUpDown}
+                  onPointerUp={handleShiftUpEnd}
+                  onPointerCancel={handleShiftUpEnd}
+                  onLostPointerCapture={handleShiftUpEnd}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-label="Lên số"
+                >
+                  <ChevronUp size={20} strokeWidth={2.8} />
+                  <span>+</span>
+                </button>
+                <button
+                  type="button"
+                  className={`mobile-shift-btn down ${shiftDownPressed ? 'pressed' : ''}`}
+                  onPointerDown={handleShiftDownDown}
+                  onPointerUp={handleShiftDownEnd}
+                  onPointerCancel={handleShiftDownEnd}
+                  onLostPointerCapture={handleShiftDownEnd}
+                  onContextMenu={(e) => e.preventDefault()}
+                  aria-label="Giảm số"
+                >
+                  <ChevronDown size={20} strokeWidth={2.8} />
+                  <span>-</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className={`mobile-pedal-btn gas ${gasPressed ? 'pressed' : ''}`}
+              onPointerDown={handleGasPointerDown}
+              onPointerUp={handleGasPointerEnd}
+              onPointerCancel={handleGasPointerEnd}
+              onLostPointerCapture={handleGasPointerEnd}
+              onContextMenu={(e) => e.preventDefault()}
+              aria-label="Ga"
+            >
+              <span className="mobile-pedal-bars" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+                <span />
+              </span>
+              <span className="mobile-pedal-label">GA</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

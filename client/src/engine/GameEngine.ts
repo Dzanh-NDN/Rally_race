@@ -2464,6 +2464,11 @@ export class GameEngine {
     this.inputManager.setTouchBrake(active);
   }
 
+  public setTouchHandbrake(active: boolean): void {
+    if (active) this.sound.unlock();
+    this.inputManager.setTouchHandbrake(active);
+  }
+
   public setTouchSteerLeft(active: boolean): void {
     if (active) this.sound.unlock();
     this.inputManager.setTouchSteerLeft(active);

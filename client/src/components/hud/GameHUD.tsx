@@ -48,6 +48,7 @@ export interface GameHUDProps {
   onWheelSteer?: (active: boolean, norm?: number) => void;
   onThrottleChange?: (active: boolean) => void;
   onBrakeChange?: (active: boolean) => void;
+  onHandbrakeChange?: (active: boolean) => void;
 }
 
 function formatLapClock(ms: number | null | undefined): string {
@@ -91,6 +92,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onWheelSteer = NOOP,
   onThrottleChange = NOOP,
   onBrakeChange = NOOP,
+  onHandbrakeChange = NOOP,
 }) => {
   const [viewportSize, setViewportSize] = useState(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -257,6 +259,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               onWheelSteer={onWheelSteer}
               onThrottleChange={onThrottleChange}
               onBrakeChange={onBrakeChange}
+              onHandbrakeChange={onHandbrakeChange}
             />
           ) : (
             <>
